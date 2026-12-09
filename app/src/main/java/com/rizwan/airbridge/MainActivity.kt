@@ -136,6 +136,7 @@ private fun AirBridgeHome() {
                             modelReady = ready
                             cameraError = error
                             val gesture = gestureTracker.update(count, points)
+                            nearbyManager.onReceiverGesture(gesture.first)
                             gestureLabel = gesture.first
                             movementLabel = gesture.second
                         },
@@ -179,7 +180,7 @@ private fun AirBridgeHome() {
                     Spacer(Modifier.height(10.dp))
                     Text("GESTURE: $gestureLabel", color = Color(0xFFB8F2D0), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     Text("MOVEMENT: $movementLabel", color = Color(0xFFAAAAAA), fontSize = 12.sp)
-                    Text("Try: open palm → pinch and hold → open palm to release.", color = Color(0xFF888888), fontSize = 11.sp)
+                    Text("Receiver drop: start hand tracking, pinch and hold, then release when the file arrives.", color = Color(0xFFB8F2D0), fontSize = 11.sp)
                     cameraError?.let {
                         Spacer(Modifier.height(6.dp))
                         Text(it, color = Color(0xFFFFB4AB), fontSize = 12.sp)
