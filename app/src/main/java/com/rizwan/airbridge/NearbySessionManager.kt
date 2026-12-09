@@ -24,6 +24,9 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
     private val incomingMeta = mutableMapOf<Long, TransferMeta>()
     private val completedIncoming = mutableSetOf<Long>()
     private val outgoingTempFiles = mutableMapOf<Long, File>()
+    private val dropPrompted = mutableSetOf<Long>()
+    private var lastReceiverGesture = "WAITING FOR HAND"
+    @Volatile private var receiverDropAuthorizedUntil = 0L
     private val running = java.util.concurrent.atomic.AtomicBoolean(false)
     private val maxFileBytes = 50L * 1024L * 1024L
 
@@ -34,6 +37,21 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
     }
 
     private val receivedFilePayloads = mutableMapOf<Long, Payload>()
+
+    /**
+     * A receiver-side pinch-and-release gesture grants a short authorization window.
+     * This is a local interaction gate, not cryptographic sender authentication.
+     */
+    @Synchronized
+    fun onReceiverGesture(gesture: String) {
+        val isReleaseEdge = gesture == "RELEASE" && lastReceiverGesture != "RELEASE"
+        lastReceiverGesture = gesture
+        if (!isReleaseEdge || !running.get()) return
+        receiverDropAuthorizedUntil = System.currentTimeMillis() + 15_000L
+        status("Drop gesture detected • checking incoming file")
+        val pendingIds = (completedIncoming + incomingMeta.keys + receivedFilePayloads.keys).toSet()
+        pendingIds.forEach { finalizeIncomingIfReady(it) }
+    }
 
     private val payloadCallback = object : PayloadCallback() {
         override fun onPayloadReceived(endpointId: String, payload: Payload) {
@@ -200,11 +218,22 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
         return "AirBridge-file"
     }
 
+    @Synchronized
     private fun finalizeIncomingIfReady(payloadId: Long) {
         if (!completedIncoming.contains(payloadId)) return
-        val payload = receivedFilePayloads.remove(payloadId) ?: return
-        val meta = incomingMeta.remove(payloadId) ?: return
+        val payload = receivedFilePayloads[payloadId] ?: return
+        val meta = incomingMeta[payloadId] ?: return
+        if (System.currentTimeMillis() > receiverDropAuthorizedUntil) {
+            if (dropPrompted.add(payloadId)) {
+                status("File received • start hand tracking, pinch, then release to drop")
+            }
+            return
+        }
+        receivedFilePayloads.remove(payloadId)
+        incomingMeta.remove(payloadId)
         completedIncoming.remove(payloadId)
+        dropPrompted.remove(payloadId)
+        receiverDropAuthorizedUntil = 0L
         saveReceivedFile(payload, meta)
     }
 
@@ -275,6 +304,9 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
         receivedHello.clear()
         readyPeers.clear()
         incomingMeta.clear()
+        dropPrompted.clear()
+        lastReceiverGesture = "WAITING FOR HAND"
+        receiverDropAuthorizedUntil = 0L
         receivedFilePayloads.clear()
         completedIncoming.clear()
         outgoingTempFiles.values.forEach { it.delete() }
