@@ -1,34 +1,29 @@
-# AirBridge — M2 Gesture State Machine
+# AirBridge — M3 Nearby Discovery and Session Handshake
 
-## Implemented in M1
-- Camera permission request and CameraX front-camera preview.
-- MediaPipe Hand Landmarker in LIVE_STREAM mode.
-- One-hand detection with 21 normalized landmark coordinates.
-- Landmark overlay and start/stop controls.
+## Implemented
+- Google Nearby Connections dependency.
+- P2P_CLUSTER advertising and discovery using the AirBridge package service ID.
+- User-controlled Start/Stop nearby session.
+- Runtime Bluetooth / nearby-device permissions by Android version.
+- Automatic connection request to discovered AirBridge endpoints; no device picker.
+- Connections are accepted only while the local session is running.
+- App-level HELLO/ACK handshake after the Nearby connection succeeds.
+- Stop action halts advertising, discovery, and active endpoints.
 
-## Implemented in M2
-- Open-palm recognition using finger-tip/PIP landmark positions.
-- Pinch recognition using thumb-tip/index-tip distance.
-- Gesture states: OPEN PALM, GRAB, HOLD (after 450 ms), RELEASE.
-- Basic hand movement feedback from consecutive hand-center positions.
-- Gesture state and movement status displayed in the app.
-- MediaPipe timestamps are converted from nanoseconds to milliseconds.
+## How to test
+1. Install the same debug build on two Android phones with Google Play services.
+2. Grant Nearby/Bluetooth permissions on both phones.
+3. Open AirBridge on both phones and tap Start nearby session.
+4. Keep both apps in the foreground and devices within nearby range.
+5. Watch the status text for discovery, connection, and handshake completion.
+6. Tap Stop nearby session on either phone to end the session.
 
-## Gesture model
-The current prototype uses normalized landmark heuristics:
-- Pinch: distance between landmarks 4 and 8 is below 0.055.
-- Open palm: at least three non-thumb fingertips are above their PIP joints, with the thumb extended.
-- Hold: pinch remains active for at least 450 ms.
-- Release: a previously active pinch ends.
+## Security boundary
+Nearby Connections provides an encrypted connection layer. HELLO/ACK confirms that the remote endpoint speaks the AirBridge app protocol; it is not cryptographic user identity or trusted-device proof. Do not send private files in this milestone. The next milestone must add authenticated transfer metadata, replay protection, payload validation, and receiver-side Drop authorization.
 
-Thresholds are initial heuristics, not calibrated across all hand sizes, camera orientations, or OEM camera pipelines. Front-camera mirroring and preview crop alignment may require device-specific tuning.
-
-## Safety and capture boundary
-M2 recognizes gestures only. It does not silently capture the screen or take a screenshot. Android screen capture must use the system MediaProjection consent flow; that user-visible permission step will be integrated with the capture milestone. A hand gesture alone cannot bypass Android's screen-capture permission.
+## Compatibility
+This milestone uses Google Play services Nearby Connections. Huawei and other devices without Google Play services are not supported by this transport yet; a BLE + Wi-Fi Direct/local socket fallback is a later milestone. Both phones need AirBridge installed and an explicitly started session. This does not connect to arbitrary phones.
 
 ## Remaining roadmap
-1. M3 — Nearby device discovery and authenticated transfer.
-2. M4 — Receiver-side drop detection and automatic save during an explicitly enabled receiving session.
-3. M5 — Non-GMS transport fallback and OEM compatibility testing.
-
-Both devices must have AirBridge installed and an active receiving session for the planned gesture transfer. This prototype does not transfer to arbitrary phones.
+1. M4 — Receiver-side Drop authorization, MediaProjection consent flow, and controlled payload transfer.
+2. M5 — Non-GMS fallback and OEM compatibility testing.
