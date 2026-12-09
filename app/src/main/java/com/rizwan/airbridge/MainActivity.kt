@@ -81,6 +81,11 @@ private fun AirBridgeHome() {
             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.NEARBY_WIFI_DEVICES)
         }.toTypedArray()
     }
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) nearbyManager.sendFile(uri)
+    }
     val nearbyPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
@@ -224,7 +229,7 @@ private fun AirBridgeHome() {
                         color = Color(0xFF777777), fontSize = 11.sp)
                 }
             }
-            Text("M3 prototype • Nearby discovery + session handshake", color = Color(0xFF666666),
+            Text("M4 prototype • Nearby file transfer", color = Color(0xFF666666),
                 modifier = Modifier.align(Alignment.CenterHorizontally), fontSize = 11.sp)
         }
     }
