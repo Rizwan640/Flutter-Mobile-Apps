@@ -46,11 +46,11 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
      */
     @Synchronized
     fun onReceiverGesture(gesture: String) {
-        val isReleaseEdge = gesture == "RELEASE" && lastReceiverGesture != "RELEASE"
+        val isOpenPalmEdge = gesture == "OPEN PALM" && lastReceiverGesture != "OPEN PALM"
         lastReceiverGesture = gesture
-        if (!isReleaseEdge || !running.get()) return
+        if (!isOpenPalmEdge || !running.get()) return
         receiverDropAuthorizedUntil = System.currentTimeMillis() + 15_000L
-        status("Drop gesture detected • checking incoming file")
+        status("Receiver open-palm gesture detected • checking incoming screenshot")
         val pendingIds = (completedIncoming + incomingMeta.keys + receivedFilePayloads.keys).toSet()
         pendingIds.forEach { finalizeIncomingIfReady(it) }
     }
@@ -242,6 +242,48 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
         }
     }
 
+
+    /** Send a screenshot produced by the consent-based MediaProjection capture service. */
+    fun sendScreenshot(source: File) {
+        if (!running.get()) {
+            status("Start the nearby session before sending the screenshot")
+            return
+        }
+        val endpoint = readyPeers.firstOrNull()
+        if (endpoint == null) {
+            status("Screenshot captured, but no AirBridge peer is ready")
+            return
+        }
+        try {
+            if (!source.exists() || source.length() !in 1..maxFileBytes) {
+                status("Screenshot file is missing or exceeds the 50 MB limit")
+                return
+            }
+            val temp = File.createTempFile("airbridge_screenshot_", ".jpg", appContext.cacheDir)
+            source.inputStream().use { input -> temp.outputStream().use { input.copyTo(it) } }
+            val name = "AirBridge-Screenshot-${System.currentTimeMillis()}.jpg"
+            val digest = sha256(temp)
+            val filePayload = Payload.fromFile(temp)
+            val metadata = "AB_FILE|" + filePayload.id + "|" + name + "|" + temp.length() + "|" + digest
+            outgoingTempFiles[filePayload.id] = temp
+            client.sendPayload(endpoint, Payload.fromBytes(metadata.toByteArray()))
+                .addOnSuccessListener {
+                    client.sendPayload(endpoint, filePayload)
+                        .addOnSuccessListener { status("Screenshot captured • sending to receiver…") }
+                        .addOnFailureListener { error ->
+                            outgoingTempFiles.remove(filePayload.id)?.delete()
+                            status("Screenshot send failed: " + (error.localizedMessage ?: "unknown"))
+                        }
+                }
+                .addOnFailureListener { error ->
+                    outgoingTempFiles.remove(filePayload.id)?.delete()
+                    status("Screenshot metadata send failed: " + (error.localizedMessage ?: "unknown"))
+                }
+        } catch (error: Exception) {
+            status("Screenshot preparation failed: " + (error.localizedMessage ?: "unknown"))
+        }
+    }
+
     private fun queryDisplayName(uri: Uri): String {
         val cursor = appContext.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
         cursor?.use { if (it.moveToFirst()) return it.getString(0) ?: "AirBridge-file" }
@@ -255,7 +297,7 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
         val meta = incomingMeta[payloadId] ?: return
         if (System.currentTimeMillis() > receiverDropAuthorizedUntil) {
             if (dropPrompted.add(payloadId)) {
-                status("File received • start hand tracking, pinch, then release to drop")
+                status("Screenshot arrived • show an open palm to save it")
             }
             return
         }
