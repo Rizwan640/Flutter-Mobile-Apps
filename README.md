@@ -5,31 +5,25 @@
 AirBridge is an Android prototype for gesture-driven nearby sharing: grab content on one phone, move your hand toward another phone, and drop it without manual pairing, QR codes, device selection, or a per-transfer Accept button.
 
 ## Current prototype
-
-- Native Android app: Kotlin + Jetpack Compose
-- CameraX front-camera preview
-- MediaPipe Hand Landmarker with 21 landmark points
-- Gesture state machine: open palm, pinch/grab, hold, release
-- Basic hand movement feedback
+- Kotlin + Jetpack Compose Android app
+- CameraX + MediaPipe hand landmarks
+- Gesture recognition: open palm, grab/pinch, hold, release, and movement feedback
+- Nearby Connections P2P discovery and automatic app-to-app connection
+- HELLO/ACK app protocol handshake
+- User-controlled nearby session; both phones must enable it
 - Package: `com.rizwan.airbridge`
-- Minimum Android version: API 26 (Android 8.0)
+- Minimum Android version: API 26
 - GitHub Actions downloads the MediaPipe model and builds a debug APK
 - Architecture: [docs/AIRBRIDGE_ARCHITECTURE.md](docs/AIRBRIDGE_ARCHITECTURE.md)
 
-## Build
-
-GitHub Actions downloads Google's `hand_landmarker.task` model into the app assets before running `gradle assembleDebug`. For local builds, put that model at `app/src/main/assets/hand_landmarker.task`.
-
-## Important requirements
-
-Both phones need AirBridge installed. Automatic receiving is available only while the user has explicitly enabled the receiving session. Android camera and screen-capture permissions remain controlled by Android. Support for phones without Google Play services requires a separate transport implementation and is planned for a later compatibility milestone.
+## Important limitations
+M3 establishes a Nearby Connections session; it does not send files yet. HELLO/ACK confirms the AirBridge app protocol, not trusted user identity. Do not use this prototype for private-file transfer. Both devices need AirBridge and Google Play services. A non-GMS fallback for Huawei devices is planned separately. Android controls camera and screen-capture permissions.
 
 ## Roadmap
+1. M1 — CameraX + MediaPipe hand landmarks
+2. M2 — Gesture state machine
+3. M3 — Nearby discovery and app session handshake (implemented)
+4. M4 — Receiver-side Drop authorization and controlled payload transfer
+5. M5 — Non-GMS transport fallback and OEM compatibility testing
 
-1. CameraX + MediaPipe hand landmark tracking (M1)
-2. Gesture state machine and movement feedback (M2 — implemented)
-3. Nearby device discovery and authenticated transfer (M3)
-4. Receiver-side drop detection and automatic save (M4)
-5. Non-GMS transport fallback and OEM compatibility testing (M5)
-
-This is an experimental prototype, not yet a complete file-transfer product.
+Experimental prototype; not yet a complete file-transfer product.
