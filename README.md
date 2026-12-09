@@ -2,28 +2,25 @@
 
 **Transfer through the air.**
 
-AirBridge is an Android prototype for gesture-driven nearby sharing: grab content on one phone, move your hand toward another phone, and drop it without manual pairing, QR codes, device selection, or a per-transfer Accept button.
+Gesture-driven Android nearby sharing prototype.
 
 ## Current prototype
-- Kotlin + Jetpack Compose Android app
+- Kotlin + Jetpack Compose
 - CameraX + MediaPipe hand landmarks
-- Gesture recognition: open palm, grab/pinch, hold, release, and movement feedback
+- Open palm, pinch/grab, hold, release, and movement feedback
 - Nearby Connections P2P discovery and automatic app-to-app connection
 - HELLO/ACK app protocol handshake
-- User-controlled nearby session; both phones must enable it
-- Package: `com.rizwan.airbridge`
-- Minimum Android version: API 26
-- GitHub Actions downloads the MediaPipe model and builds a debug APK
+- User-selected file transfer to connected peer
+- 50 MB size limit and receiver-side SHA-256 integrity verification
+- Automatic save during an explicitly enabled receiving session
+- Android 10+: Downloads/AirBridge; Android 8/9: app-specific Downloads folder
+- Package: `com.rizwan.airbridge`, minSdk 26
 - Architecture: [docs/AIRBRIDGE_ARCHITECTURE.md](docs/AIRBRIDGE_ARCHITECTURE.md)
 
-## Important limitations
-M3 establishes a Nearby Connections session; it does not send files yet. HELLO/ACK confirms the AirBridge app protocol, not trusted user identity. Do not use this prototype for private-file transfer. Both devices need AirBridge and Google Play services. A non-GMS fallback for Huawei devices is planned separately. Android controls camera and screen-capture permissions.
+## Test
+Install the same build on two Android phones with Google Play services, enable Nearby session on both, wait for peer readiness, then choose a file on the sender. The receiver saves it automatically after metadata, size, and checksum validation.
 
-## Roadmap
-1. M1 — CameraX + MediaPipe hand landmarks
-2. M2 — Gesture state machine
-3. M3 — Nearby discovery and app session handshake (implemented)
-4. M4 — Receiver-side Drop authorization and controlled payload transfer
-5. M5 — Non-GMS transport fallback and OEM compatibility testing
+## Limitations
+M4 currently transfers user-selected files; it does not yet capture the screen or trigger transfers from hand gestures. MediaProjection consent, receiver-side gesture drop, stronger peer authentication, retries/cancel, and non-GMS/Huawei transport are not implemented. SHA-256 checks integrity but does not authenticate the sender. Do not use this prototype for sensitive files.
 
-Experimental prototype; not yet a complete file-transfer product.
+Experimental prototype, not a finished file-sharing product.
