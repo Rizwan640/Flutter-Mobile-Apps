@@ -69,6 +69,7 @@ private fun AirBridgeHome() {
     var modelReady by remember { mutableStateOf(false) }
     var gestureLabel by remember { mutableStateOf("WAITING FOR HAND") }
     var movementLabel by remember { mutableStateOf("No movement yet") }
+    var directionLabel by remember { mutableStateOf("CENTER") }
     val gestureTracker = remember { GestureTracker() }
     var nearbyStatus by remember { mutableStateOf("Nearby session is off") }
     var nearbyRunning by remember { mutableStateOf(false) }
@@ -156,6 +157,7 @@ private fun AirBridgeHome() {
                             nearbyManager.onSenderGesture(gesture.first)
                             gestureLabel = gesture.first
                             movementLabel = gesture.second
+                            directionLabel = gesture.third
                         },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -197,6 +199,7 @@ private fun AirBridgeHome() {
                     Spacer(Modifier.height(10.dp))
                     Text("GESTURE: $gestureLabel", color = Color(0xFFB8F2D0), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     Text("MOVEMENT: $movementLabel", color = Color(0xFFAAAAAA), fontSize = 12.sp)
+                    Text("HAND DIRECTION: $directionLabel", color = Color(0xFFB8F2D0), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Text("Sender: stage content, then pinch and release. Receiver: pinch and release to drop the incoming file.", color = Color(0xFFB8F2D0), fontSize = 11.sp)
                     cameraError?.let {
                         Spacer(Modifier.height(6.dp))
@@ -211,7 +214,7 @@ private fun AirBridgeHome() {
                     else {
                         cameraError = null
                         cameraActive = !cameraActive
-                        if (cameraActive) { gestureTracker.reset(); gestureLabel = "WAITING FOR HAND"; movementLabel = "No movement yet" }
+                        if (cameraActive) { gestureTracker.reset(); gestureLabel = "WAITING FOR HAND"; movementLabel = "No movement yet"; directionLabel = "CENTER" }
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -270,7 +273,7 @@ private fun AirBridgeHome() {
                         color = Color(0xFF777777), fontSize = 11.sp)
                 }
             }
-            Text("M6 prototype • gesture-triggered staged transfer", color = Color(0xFF666666),
+            Text("M7 prototype • directional hand tracking", color = Color(0xFF666666),
                 modifier = Modifier.align(Alignment.CenterHorizontally), fontSize = 11.sp)
         }
     }
