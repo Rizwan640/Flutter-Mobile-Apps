@@ -18,6 +18,8 @@ import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -131,7 +133,7 @@ private fun AirBridgeHome() {
 
     Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF090909)) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(20.dp),
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text("AIRBRIDGE", color = Color.White, fontSize = 13.sp,
@@ -142,7 +144,7 @@ private fun AirBridgeHome() {
                 color = Color(0xFF9A9A9A), fontSize = 13.sp)
 
             Box(
-                modifier = Modifier.fillMaxWidth().weight(1f)
+                modifier = Modifier.fillMaxWidth().height(280.dp)
                     .background(Color(0xFF171717), RoundedCornerShape(22.dp))
             ) {
                 if (cameraActive && cameraGranted) {
