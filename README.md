@@ -9,7 +9,8 @@ AirBridge is an Android prototype for gesture-driven nearby sharing: grab conten
 - Native Android app: Kotlin + Jetpack Compose
 - CameraX front-camera preview
 - MediaPipe Hand Landmarker with 21 landmark points
-- Gesture tracking lab with live landmark overlay
+- Gesture state machine: open palm, pinch/grab, hold, release
+- Basic hand movement feedback
 - Package: `com.rizwan.airbridge`
 - Minimum Android version: API 26 (Android 8.0)
 - GitHub Actions downloads the MediaPipe model and builds a debug APK
@@ -21,12 +22,12 @@ GitHub Actions downloads Google's `hand_landmarker.task` model into the app asse
 
 ## Important requirements
 
-Both phones need AirBridge installed. Automatic receiving is available only while the user has explicitly enabled the receiving session. Android camera and screen-capture permissions remain controlled by Android. Support for phones without Google Play services requires a separate transport implementation and is planned as a compatibility milestone.
+Both phones need AirBridge installed. Automatic receiving is available only while the user has explicitly enabled the receiving session. Android camera and screen-capture permissions remain controlled by Android. Support for phones without Google Play services requires a separate transport implementation and is planned for a later compatibility milestone.
 
 ## Roadmap
 
 1. CameraX + MediaPipe hand landmark tracking (M1)
-2. Gesture state machine and screenshot capture (M2)
+2. Gesture state machine and movement feedback (M2 — implemented)
 3. Nearby device discovery and authenticated transfer (M3)
 4. Receiver-side drop detection and automatic save (M4)
 5. Non-GMS transport fallback and OEM compatibility testing (M5)
