@@ -86,7 +86,7 @@ private fun AirBridgeHome() {
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) nearbyManager.sendFile(uri)
+        if (uri != null) nearbyManager.stageFile(uri)
     }
     val screenCaptureLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -153,6 +153,7 @@ private fun AirBridgeHome() {
                             cameraError = error
                             val gesture = gestureTracker.update(count, points)
                             nearbyManager.onReceiverGesture(gesture.first)
+                            nearbyManager.onSenderGesture(gesture.first)
                             gestureLabel = gesture.first
                             movementLabel = gesture.second
                         },
@@ -196,7 +197,7 @@ private fun AirBridgeHome() {
                     Spacer(Modifier.height(10.dp))
                     Text("GESTURE: $gestureLabel", color = Color(0xFFB8F2D0), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     Text("MOVEMENT: $movementLabel", color = Color(0xFFAAAAAA), fontSize = 12.sp)
-                    Text("Receiver drop: start hand tracking, pinch and hold, then release when the file arrives.", color = Color(0xFFB8F2D0), fontSize = 11.sp)
+                    Text("Sender: stage content, then pinch and release. Receiver: pinch and release to drop the incoming file.", color = Color(0xFFB8F2D0), fontSize = 11.sp)
                     cameraError?.let {
                         Spacer(Modifier.height(6.dp))
                         Text(it, color = Color(0xFFFFB4AB), fontSize = 12.sp)
@@ -256,12 +257,12 @@ private fun AirBridgeHome() {
                         enabled = nearbyRunning,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Choose file to send")
+                        Text("Stage content for gesture send")
                     }
-                    Text("A captured screenshot is saved to Pictures/AirBridge. Select it above to send it to a connected AirBridge phone.",
+                    Text("A captured screenshot is saved to Pictures/AirBridge. Stage it above, then pinch and release to send.",
                         color = Color(0xFF777777), fontSize = 11.sp)
                     Text(
-                        if (nearbyRunning) "Select a file after both phones connect. The receiver saves verified files automatically."
+                        if (nearbyRunning) "Choose a file once. Your next pinch-and-release sends it to the ready peer."
                         else "Start the nearby session to enable file sending.",
                         color = Color(0xFF777777), fontSize = 11.sp
                     )
@@ -269,7 +270,7 @@ private fun AirBridgeHome() {
                         color = Color(0xFF777777), fontSize = 11.sp)
                 }
             }
-            Text("M5 prototype • consent-based screen capture", color = Color(0xFF666666),
+            Text("M6 prototype • gesture-triggered staged transfer", color = Color(0xFF666666),
                 modifier = Modifier.align(Alignment.CenterHorizontally), fontSize = 11.sp)
         }
     }
