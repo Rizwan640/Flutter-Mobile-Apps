@@ -141,27 +141,35 @@ class ScreenCaptureService : Service() {
         padded.recycle()
 
         val name = "AirBridge-Screen-${System.currentTimeMillis()}.jpg"
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, name)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            if (Build.VERSION.SDK_INT >= 29) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                 put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AirBridge")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
-        }
-        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: throw IllegalStateException("Could not create screenshot in Pictures")
-        contentResolver.openOutputStream(uri).use { output ->
-            requireNotNull(output) { "Could not open screenshot output" }.use {
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it)
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Could not create screenshot in Pictures")
+            contentResolver.openOutputStream(uri).use { output ->
+                requireNotNull(output) { "Could not open screenshot output" }.use {
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it)
+                }
             }
-        }
-        bitmap.recycle()
-        if (Build.VERSION.SDK_INT >= 29) {
             val ready = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
             contentResolver.update(uri, ready, null, null)
+            bitmap.recycle()
+            android.util.Log.i("AirBridgeCapture", "Screenshot saved: $uri")
+        } else {
+            val directory = File(getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES), "AirBridge")
+            if (!directory.exists() && !directory.mkdirs()) {
+                bitmap.recycle()
+                throw IllegalStateException("Could not create AirBridge picture folder")
+            }
+            val destination = File(directory, name)
+            FileOutputStream(destination).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            bitmap.recycle()
+            android.util.Log.i("AirBridgeCapture", "Screenshot saved: ${destination.absolutePath}")
         }
-        android.util.Log.i("AirBridgeCapture", "Screenshot saved: $uri")
     }
 
     private fun stopCapture() {
