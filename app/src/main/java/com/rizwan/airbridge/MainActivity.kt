@@ -3,6 +3,7 @@ package com.rizwan.airbridge
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -67,6 +68,27 @@ private fun AirBridgeHome() {
     var gestureLabel by remember { mutableStateOf("WAITING FOR HAND") }
     var movementLabel by remember { mutableStateOf("No movement yet") }
     val gestureTracker = remember { GestureTracker() }
+    var nearbyStatus by remember { mutableStateOf("Nearby session is off") }
+    var nearbyRunning by remember { mutableStateOf(false) }
+    val nearbyManager = remember(context) { NearbySessionManager(context) { nearbyStatus = it } }
+    val nearbyPermissions = remember {
+        buildList {
+            if (Build.VERSION.SDK_INT >= 31) {
+                add(Manifest.permission.BLUETOOTH_SCAN)
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+                add(Manifest.permission.BLUETOOTH_ADVERTISE)
+            } else add(Manifest.permission.ACCESS_FINE_LOCATION)
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.NEARBY_WIFI_DEVICES)
+        }.toTypedArray()
+    }
+    val nearbyPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        if (result.values.all { it }) {
+            nearbyManager.start()
+            nearbyRunning = true
+        } else nearbyStatus = "Nearby permissions were not granted."
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -82,6 +104,8 @@ private fun AirBridgeHome() {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+
+    DisposableEffect(nearbyManager) { onDispose { nearbyManager.stop() } }
 
     Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF090909)) {
         Column(
@@ -171,7 +195,36 @@ private fun AirBridgeHome() {
             ) {
                 Text(if (cameraActive) "Stop hand tracking" else if (cameraGranted) "Start hand tracking" else "Grant camera permission")
             }
-            Text("M1 prototype • CameraX + MediaPipe", color = Color(0xFF666666),
+            Surface(color = Color(0xFF171717), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Nearby connection", color = Color.White, fontWeight = FontWeight.Medium)
+                        Text(if (nearbyRunning) "ON" else "OFF",
+                            color = if (nearbyRunning) Color(0xFF9BE7B0) else Color(0xFFAAAAAA),
+                            fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Text(nearbyStatus, color = Color(0xFFAAAAAA), fontSize = 12.sp)
+                    Button(onClick = {
+                        if (nearbyRunning) {
+                            nearbyManager.stop()
+                            nearbyRunning = false
+                        } else {
+                            val missing = nearbyPermissions.filter {
+                                ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+                            }
+                            if (missing.isEmpty()) {
+                                nearbyManager.start()
+                                nearbyRunning = true
+                            } else nearbyPermissionLauncher.launch(missing.toTypedArray())
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (nearbyRunning) "Stop nearby session" else "Start nearby session")
+                    }
+                    Text("Both phones must start a session. Compatible AirBridge apps connect automatically; no device picker is used.",
+                        color = Color(0xFF777777), fontSize = 11.sp)
+                }
+            }
+            Text("M3 prototype • Nearby discovery + session handshake", color = Color(0xFF666666),
                 modifier = Modifier.align(Alignment.CenterHorizontally), fontSize = 11.sp)
         }
     }
