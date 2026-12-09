@@ -27,3 +27,10 @@ Install the same build on two Android phones with Google Play services. Start Ne
 Screen capture is a separate user-consented, one-shot action; it does not silently record the screen and is not triggered by the sender's gesture. The capture service stops after one frame. Gesture sending currently operates on a file explicitly staged by the user; it does not grab arbitrary content from other apps. Direction feedback is relative to the front-camera image and does not yet identify the physical location of another phone. Stronger peer identity authentication, retry/cancel handling, and non-GMS/Huawei transport are not implemented. SHA-256 checks integrity but does not authenticate the sender. Do not use this prototype for sensitive files.
 
 Experimental prototype, not a finished file-sharing product.
+
+
+## M8 gesture screenshot transfer prototype
+- A closed-fist gesture requests Android MediaProjection consent; after the user approves the system prompt, AirBridge captures one screenshot, announces success with TextToSpeech, and sends it to the ready Nearby peer.
+- The receiving phone's open-palm gesture authorizes saving the incoming screenshot. After integrity verification and save, AirBridge announces receipt with TextToSpeech.
+- Android requires explicit system screen-capture consent. This is not silent capture; a consent prompt appears for each capture request. Both devices need AirBridge, active camera hand tracking, and a ready Nearby session. The receiving device must show an open palm within the authorization window.
+- This prototype sends the screenshot immediately after capture; the receiver holds it until the open-palm gesture authorizes saving.
