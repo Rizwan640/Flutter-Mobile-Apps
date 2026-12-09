@@ -2,6 +2,8 @@ package com.rizwan.airbridge
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.os.Build
 import androidx.activity.ComponentActivity
@@ -85,6 +87,20 @@ private fun AirBridgeHome() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) nearbyManager.sendFile(uri)
+    }
+    val screenCaptureLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK && result.data != null) {
+            val serviceIntent = Intent(context, ScreenCaptureService::class.java).apply {
+                putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, result.data)
+            }
+            ContextCompat.startForegroundService(context, serviceIntent)
+            nearbyStatus = "Screen capture started • Android consent granted"
+        } else {
+            nearbyStatus = "Screen capture cancelled • no screen data was captured"
+        }
     }
     val nearbyPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -227,12 +243,23 @@ private fun AirBridgeHome() {
                         Text(if (nearbyRunning) "Stop nearby session" else "Start nearby session")
                     }
                     Button(
+                        onClick = {
+                            val manager = context.getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                            screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Capture screen (with permission)")
+                    }
+                    Button(
                         onClick = { filePicker.launch(arrayOf("*/*")) },
                         enabled = nearbyRunning,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Choose file to send")
                     }
+                    Text("A captured screenshot is saved to Pictures/AirBridge. Select it above to send it to a connected AirBridge phone.",
+                        color = Color(0xFF777777), fontSize = 11.sp)
                     Text(
                         if (nearbyRunning) "Select a file after both phones connect. The receiver saves verified files automatically."
                         else "Start the nearby session to enable file sending.",
@@ -242,7 +269,7 @@ private fun AirBridgeHome() {
                         color = Color(0xFF777777), fontSize = 11.sp)
                 }
             }
-            Text("M4 prototype • Nearby file transfer", color = Color(0xFF666666),
+            Text("M5 prototype • consent-based screen capture", color = Color(0xFF666666),
                 modifier = Modifier.align(Alignment.CenterHorizontally), fontSize = 11.sp)
         }
     }
