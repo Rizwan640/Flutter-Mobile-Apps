@@ -1,89 +1,261 @@
 package com.rizwan.airbridge
 
+import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.*
+import java.io.File
+import java.security.MessageDigest
 import java.util.UUID
 
-/** Nearby discovery and app-level session handshake. */
+/** Nearby discovery plus bounded, integrity-checked file transfer. */
 class NearbySessionManager(context: Context, private val onStatus: (String) -> Unit) {
-    private val client = Nearby.getConnectionsClient(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val client = Nearby.getConnectionsClient(appContext)
     private val serviceId = context.packageName
     private val localName = "AirBridge-" + UUID.randomUUID().toString().take(6)
     private val pendingHello = mutableSetOf<String>()
     private val receivedHello = mutableSetOf<String>()
-    private var running = false
+    private val readyPeers = mutableSetOf<String>()
+    private val incomingMeta = mutableMapOf<Long, TransferMeta>()
+    private val running = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val maxFileBytes = 50L * 1024L * 1024L
+
+    private data class TransferMeta(val name: String, val size: Long, val sha256: String)
+
+    private fun status(message: String) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post { onStatus(message) }
+    }
 
     private val payloadCallback = object : PayloadCallback() {
         override fun onPayloadReceived(endpointId: String, payload: Payload) {
-            if (payload.type != Payload.Type.BYTES) return
-            val message = payload.asBytes()?.toString(Charsets.UTF_8) ?: return
-            if (message.startsWith("AB_HELLO:")) {
-                receivedHello.add(endpointId)
-                client.sendPayload(endpointId, Payload.fromBytes(("AB_ACK:" + message.removePrefix("AB_HELLO:")).toByteArray()))
-                onStatus("AirBridge app handshake received")
-            } else if (message.startsWith("AB_ACK:")) {
-                pendingHello.remove(endpointId)
-                if (receivedHello.contains(endpointId)) onStatus("AirBridge peer connected • handshake complete")
+            when (payload.type) {
+                Payload.Type.BYTES -> {
+                    val message = payload.asBytes()?.toString(Charsets.UTF_8) ?: return
+                    when {
+                        message.startsWith("AB_HELLO:") -> {
+                            receivedHello.add(endpointId)
+                            client.sendPayload(endpointId, Payload.fromBytes(
+                                ("AB_ACK:" + message.removePrefix("AB_HELLO:")).toByteArray()
+                            ))
+                            status("AirBridge peer handshake received")
+                        }
+                        message.startsWith("AB_ACK:") -> {
+                            pendingHello.remove(endpointId)
+                            if (receivedHello.contains(endpointId)) {
+                                readyPeers.add(endpointId)
+                                status("AirBridge peer ready • file transfer enabled")
+                            }
+                        }
+                        message.startsWith("AB_FILE|") -> {
+                            val parts = message.split("|", limit = 5)
+                            if (parts.size == 5) {
+                                val id = parts[1].toLongOrNull() ?: return
+                                val size = parts[3].toLongOrNull() ?: return
+                                if (size in 1..maxFileBytes) {
+                                    incomingMeta[id] = TransferMeta(
+                                        parts[2].take(100).replace(Regex("[^A-Za-z0-9._-]"), "_"),
+                                        size, parts[4]
+                                    )
+                                    status("Incoming file prepared • waiting for payload")
+                                } else status("Incoming file rejected: size limit exceeded")
+                            }
+                        }
+                    }
+                }
+                Payload.Type.FILE -> status("Receiving file payload…")
+                else -> Unit
+            }
+            if (payload.type == Payload.Type.FILE) {
+                // File is finalized in onPayloadTransferUpdate after SUCCESS.
+                receivedFilePayloads[payload.id] = payload
             }
         }
-        override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) = Unit
+
+        override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {
+            if (update.status == PayloadTransferUpdate.Status.SUCCESS) {
+                val payload = receivedFilePayloads.remove(update.payloadId) ?: return
+                val meta = incomingMeta.remove(update.payloadId)
+                if (meta == null) {
+                    status("File rejected: missing transfer metadata")
+                    return
+                }
+                saveReceivedFile(payload, meta)
+            } else if (update.status == PayloadTransferUpdate.Status.FAILURE) {
+                receivedFilePayloads.remove(update.payloadId)
+                incomingMeta.remove(update.payloadId)
+                status("File transfer failed")
+            } else if (update.status == PayloadTransferUpdate.Status.IN_PROGRESS) {
+                status("File transfer: " + update.bytesTransferred + " / " + update.totalBytes)
+            }
+        }
     }
+
+    private val receivedFilePayloads = mutableMapOf<Long, Payload>()
 
     private val connectionLifecycle = object : ConnectionLifecycleCallback() {
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
-            if (!running) client.rejectConnection(endpointId)
+            if (!running.get()) client.rejectConnection(endpointId)
             else {
-                onStatus("Connecting to nearby AirBridge app…")
+                status("Connecting to nearby AirBridge app…")
                 client.acceptConnection(endpointId, payloadCallback)
             }
         }
+
         override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
             if (result.status.isSuccess) {
                 val nonce = UUID.randomUUID().toString()
                 pendingHello.add(endpointId)
                 client.sendPayload(endpointId, Payload.fromBytes(("AB_HELLO:" + nonce).toByteArray()))
-                onStatus("Nearby encrypted connection established • app handshake pending")
-            } else onStatus("Connection failed: " + result.status.statusCode)
+                status("Nearby connection established • verifying app protocol")
+            } else status("Connection failed: " + result.status.statusCode)
         }
+
         override fun onDisconnected(endpointId: String) {
             pendingHello.remove(endpointId)
             receivedHello.remove(endpointId)
-            onStatus("Peer disconnected")
+            readyPeers.remove(endpointId)
+            status("Peer disconnected")
         }
     }
 
     private val discoveryCallback = object : EndpointDiscoveryCallback() {
         override fun onEndpointFound(endpointId: String, info: DiscoveredEndpointInfo) {
-            if (running && info.serviceId == serviceId) {
-                onStatus("AirBridge device found • connecting automatically")
+            if (running.get() && info.serviceId == serviceId) {
+                status("AirBridge device found • connecting automatically")
                 client.requestConnection(localName, endpointId, connectionLifecycle)
             }
         }
-        override fun onEndpointLost(endpointId: String) { onStatus("Nearby device moved out of range") }
+        override fun onEndpointLost(endpointId: String) { status("Nearby device moved out of range") }
     }
 
     fun start() {
-        if (running) return
-        running = true
-        onStatus("Starting nearby discovery and receiving…")
+        if (!running.compareAndSet(false, true)) return
+        status("Starting nearby discovery and receiving…")
         val strategy = Strategy.P2P_CLUSTER
         client.startAdvertising(localName, serviceId, connectionLifecycle,
             AdvertisingOptions.Builder().setStrategy(strategy).build())
-            .addOnSuccessListener { onStatus("Advertising active • searching for AirBridge devices") }
-            .addOnFailureListener { onStatus("Advertising error: " + (it.localizedMessage ?: "unknown")) }
+            .addOnFailureListener { status("Advertising error: " + (it.localizedMessage ?: "unknown")) }
         client.startDiscovery(serviceId, discoveryCallback,
             DiscoveryOptions.Builder().setStrategy(strategy).build())
-            .addOnFailureListener { onStatus("Discovery error: " + (it.localizedMessage ?: "unknown")) }
+            .addOnFailureListener { status("Discovery error: " + (it.localizedMessage ?: "unknown")) }
+    }
+
+    fun sendFile(uri: Uri) {
+        if (!running.get()) {
+            status("Start the nearby session before sending")
+            return
+        }
+        val endpoint = readyPeers.firstOrNull()
+        if (endpoint == null) {
+            status("No AirBridge peer is ready yet")
+            return
+        }
+        try {
+            val name = queryDisplayName(uri)
+            val temp = File.createTempFile("airbridge_send_", ".bin", appContext.cacheDir)
+            appContext.contentResolver.openInputStream(uri).use { input ->
+                requireNotNull(input) { "Cannot read selected file" }.use { source ->
+                    temp.outputStream().use { output -> source.copyTo(output) }
+                }
+            }
+            if (temp.length() !in 1..maxFileBytes) {
+                temp.delete()
+                status("File must be between 1 byte and 50 MB")
+                return
+            }
+            val digest = sha256(temp)
+            val filePayload = Payload.fromFile(temp)
+            val metadata = "AB_FILE|" + filePayload.id + "|" + name + "|" + temp.length() + "|" + digest
+            client.sendPayload(endpoint, listOf(Payload.fromBytes(metadata.toByteArray()), filePayload))
+                .addOnSuccessListener { status("Sending " + name + "…") }
+                .addOnFailureListener {
+                    temp.delete()
+                    status("Could not send file: " + (it.localizedMessage ?: "unknown"))
+                }
+        } catch (error: Exception) {
+            status("File preparation failed: " + (error.localizedMessage ?: "unknown"))
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String {
+        val cursor = appContext.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+        cursor?.use { if (it.moveToFirst()) return it.getString(0) ?: "AirBridge-file" }
+        return "AirBridge-file"
+    }
+
+    private fun saveReceivedFile(payload: Payload, meta: TransferMeta) {
+        try {
+            val uri = payload.asFile()?.asUri() ?: throw IllegalStateException("Missing received file")
+            val temp = File.createTempFile("airbridge_receive_", ".tmp", appContext.cacheDir)
+            appContext.contentResolver.openInputStream(uri).use { input ->
+                requireNotNull(input) { "Cannot open received payload" }.use { source ->
+                    temp.outputStream().use { output -> source.copyTo(output) }
+                }
+            }
+            if (temp.length() != meta.size || sha256(temp) != meta.sha256) {
+                temp.delete()
+                status("File rejected: integrity check failed")
+                return
+            }
+            val saved = if (Build.VERSION.SDK_INT >= 29) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, meta.name)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/AirBridge")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = appContext.contentResolver
+                val destination = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("Cannot create Downloads item")
+                resolver.openOutputStream(destination).use { output ->
+                    requireNotNull(output) { "Cannot write Downloads item" }.use { temp.inputStream().copyTo(it) }
+                }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(destination, values, null, null)
+                destination.toString()
+            } else {
+                val directory = File(appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "AirBridge")
+                directory.mkdirs()
+                val destination = File(directory, meta.name)
+                temp.copyTo(destination, overwrite = true)
+                destination.absolutePath
+            }
+            temp.delete()
+            status("Received and verified: " + meta.name + " • " + saved)
+        } catch (error: Exception) {
+            status("Could not save received file: " + (error.localizedMessage ?: "unknown"))
+        }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     fun stop() {
-        running = false
+        if (!running.getAndSet(false)) return
         client.stopAdvertising()
         client.stopDiscovery()
         client.stopAllEndpoints()
         pendingHello.clear()
         receivedHello.clear()
-        onStatus("Nearby session stopped")
+        readyPeers.clear()
+        incomingMeta.clear()
+        receivedFilePayloads.clear()
+        status("Nearby session stopped")
     }
 }
