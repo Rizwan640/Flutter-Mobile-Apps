@@ -18,7 +18,7 @@
 3. Wait until both sides report the AirBridge peer handshake is complete / ready.
 4. On the receiver, start hand tracking and keep the app in the foreground.
 5. On the sender, tap Choose file to send and select a small test file.
-6. When the receiver reports that the file is ready, pinch and hold in front of its camera, then release. The release must occur within 15 seconds of the completed incoming file prompt.
+6. When the receiver reports that the file is ready, pinch and hold in front of its camera, then release. The receiver's release gesture opens a 15-second save window. If the file is not ready before that window expires, repeat the pinch-and-release gesture.
 7. Check Downloads/AirBridge (Android 10+) or the app-specific Downloads folder (Android 8/9).
 8. Stop the Nearby session when finished.
 
