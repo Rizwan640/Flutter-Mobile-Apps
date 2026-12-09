@@ -41,3 +41,18 @@
 The sender can now select a document once to stage its content. The app retains the selected content URI for the current Nearby session. The next pinch-release edge on the sender consumes that staged URI and starts the existing bounded file transfer. The staged item is cleared after triggering and is discarded when the Nearby session stops. The receiver still has its own pinch-release drop authorization gate.
 
 This milestone removes the need to tap a separate send button for each transfer, but it does not provide arbitrary cross-app drag capture. Content must be explicitly selected/staged first. Screenshots still require the Android MediaProjection consent flow and one-shot capture before staging. The current HELLO/ACK peer handshake remains non-cryptographic.
+
+
+## M7 — Directional hand movement
+
+GestureTracker now returns a third signal alongside the gesture and movement state: LEFT, RIGHT, UP, DOWN, or CENTER. It estimates direction from frame-to-frame movement of the wrist/middle-MCP hand center, with a small dead zone to reduce jitter. The main screen displays the current direction live while hand tracking is active.
+
+Direction is relative to the front-camera image coordinates. The preview and tracker may not have identical mirroring on every device, so physical left/right interpretation must be validated on real phones. This milestone is directional feedback only: it does not claim to know where a second phone is located, and it does not yet route a drop toward a spatially discovered peer.
+
+## M7 test
+
+1. Install the latest CI APK and grant camera permission.
+2. Start hand tracking and hold your hand in view.
+3. Move your hand slowly left, right, up, and down relative to the camera image.
+4. Confirm HAND DIRECTION updates and returns to CENTER when the hand is steady.
+5. Repeat with a pinch held to observe direction during a grab/hold gesture.
