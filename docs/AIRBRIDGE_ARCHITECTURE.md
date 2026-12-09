@@ -56,3 +56,10 @@ Direction is relative to the front-camera image coordinates. The preview and tra
 3. Move your hand slowly left, right, up, and down relative to the camera image.
 4. Confirm HAND DIRECTION updates and returns to CENTER when the hand is steady.
 5. Repeat with a pinch held to observe direction during a grab/hold gesture.
+
+
+## M8 gesture screenshot transfer prototype
+- A closed-fist gesture requests Android MediaProjection consent; after the user approves the system prompt, AirBridge captures one screenshot, announces success with TextToSpeech, and sends it to the ready Nearby peer.
+- The receiving phone's open-palm gesture authorizes saving the incoming screenshot. After integrity verification and save, AirBridge announces receipt with TextToSpeech.
+- Android requires explicit system screen-capture consent. This is not silent capture; a consent prompt appears for each capture request. Both devices need AirBridge, active camera hand tracking, and a ready Nearby session. The receiving device must show an open palm within the authorization window.
+- This prototype sends the screenshot immediately after capture; the receiver holds it until the open-palm gesture authorizes saving.
