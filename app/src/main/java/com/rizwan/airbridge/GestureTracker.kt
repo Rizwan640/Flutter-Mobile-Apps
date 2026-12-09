@@ -62,6 +62,7 @@ class GestureTracker {
             isPinching -> "GRAB"
             wasPinching -> "RELEASE"
             isOpenPalm(points) -> "OPEN PALM"
+            isFist(points) -> "FIST"
             else -> "HAND DETECTED"
         }
         wasPinching = isPinching
@@ -83,6 +84,12 @@ class GestureTracker {
             points[tip].second < points[pip].second
         }
         return extended >= 3 && distance(points[4], points[3]) > 0.045f
+    }
+
+    private fun isFist(points: List<Pair<Float, Float>>): Boolean {
+        val fingerPairs = listOf(8 to 6, 12 to 10, 16 to 14, 20 to 18)
+        val extended = fingerPairs.count { (tip, pip) -> points[tip].second < points[pip].second }
+        return extended <= 1 && distance(points[4], points[5]) < 0.16f
     }
 
     private fun distance(a: Pair<Float, Float>, b: Pair<Float, Float>): Float =
