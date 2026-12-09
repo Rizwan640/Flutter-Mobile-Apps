@@ -225,6 +225,18 @@ private fun AirBridgeHome() {
                     }, modifier = Modifier.fillMaxWidth()) {
                         Text(if (nearbyRunning) "Stop nearby session" else "Start nearby session")
                     }
+                    Button(
+                        onClick = { filePicker.launch(arrayOf("*/*")) },
+                        enabled = nearbyRunning,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Choose file to send")
+                    }
+                    Text(
+                        if (nearbyRunning) "Select a file after both phones connect. The receiver saves verified files automatically."
+                        else "Start the nearby session to enable file sending.",
+                        color = Color(0xFF777777), fontSize = 11.sp
+                    )
                     Text("Both phones must start a session. Compatible AirBridge apps connect automatically; no device picker is used.",
                         color = Color(0xFF777777), fontSize = 11.sp)
                 }
