@@ -1,18 +1,43 @@
 package com.rizwan.airbridge
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
+import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarkerResult
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -22,83 +47,212 @@ class MainActivity : ComponentActivity() {
                 primary = Color(0xFFE8E8E8),
                 background = Color(0xFF090909),
                 surface = Color(0xFF171717)
-            )) {
-                AirBridgeHome()
-            }
+            )) { AirBridgeHome() }
         }
     }
 }
 
 @Composable
 private fun AirBridgeHome() {
-    var receivingEnabled by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var cameraGranted by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+    }
+    var cameraActive by remember { mutableStateOf(false) }
+    var handCount by remember { mutableIntStateOf(0) }
+    var landmarks by remember { mutableStateOf(emptyList<Pair<Float, Float>>()) }
+    var cameraError by remember { mutableStateOf<String?>(null) }
+    var modelReady by remember { mutableStateOf(false) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        cameraGranted = granted
+        if (!granted) cameraError = "Camera permission is required for hand tracking."
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) cameraActive = false
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF090909)) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+            modifier = Modifier.fillMaxSize().padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column {
-                Text("AIRBRIDGE", color = Color.White, fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
-                Spacer(Modifier.height(34.dp))
-                Text("Transfer through the air.", color = Color.White,
-                    fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(10.dp))
-                Text("Grab on one phone. Drop on another.",
-                    color = Color(0xFF9A9A9A), fontSize = 15.sp)
-                Spacer(Modifier.height(36.dp))
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = Color(0xFF171717),
-                    shape = RoundedCornerShape(22.dp)
-                ) {
-                    Column(Modifier.padding(20.dp)) {
-                        Text("Nearby receiving", color = Color.White, fontSize = 18.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            if (receivingEnabled) "Ready to receive while AirBridge is active."
-                            else "Turn on to allow automatic gesture drops.",
-                            color = Color(0xFF9A9A9A), fontSize = 13.sp
-                        )
-                        Spacer(Modifier.height(18.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(if (receivingEnabled) "Receiving enabled" else "Receiving disabled",
-                                color = Color.White)
-                            Switch(checked = receivingEnabled,
-                                onCheckedChange = { receivingEnabled = it })
+            Text("AIRBRIDGE", color = Color.White, fontSize = 13.sp,
+                fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+            Text("Air Gesture Lab", color = Color.White, fontSize = 27.sp,
+                fontWeight = FontWeight.SemiBold)
+            Text("Show your hand to the front camera. Keep your palm visible.",
+                color = Color(0xFF9A9A9A), fontSize = 13.sp)
+
+            Box(
+                modifier = Modifier.fillMaxWidth().weight(1f)
+                    .background(Color(0xFF171717), RoundedCornerShape(22.dp))
+            ) {
+                if (cameraActive && cameraGranted) {
+                    HandCameraPreview(
+                        onHandResult = { count, points, ready, error ->
+                            handCount = count
+                            landmarks = points
+                            modelReady = ready
+                            cameraError = error
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Canvas(Modifier.fillMaxSize()) {
+                        landmarks.forEach { (x, y) ->
+                            drawCircle(
+                                color = Color(0xFFB8F2D0),
+                                radius = 5.dp.toPx(),
+                                center = Offset(x * size.width, y * size.height)
+                            )
                         }
                     }
-                }
-                Spacer(Modifier.height(16.dp))
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = Color(0xFF111111),
-                    shape = RoundedCornerShape(18.dp)
-                ) {
-                    Column(Modifier.padding(18.dp)) {
-                        Text("Gesture engine", color = Color.White,
-                            fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(6.dp))
-                        Text("Camera and hand tracking will be initialized in the next build stage.",
-                            color = Color(0xFF8C8C8C), fontSize = 13.sp)
+                } else {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("✋", fontSize = 48.sp)
+                        Spacer(Modifier.height(12.dp))
+                        Text(if (cameraGranted) "Camera paused" else "Camera permission needed",
+                            color = Color.White, fontWeight = FontWeight.Medium)
+                        Text("Camera preview and 21-point hand tracking appear here.",
+                            color = Color(0xFF999999), fontSize = 12.sp)
                     }
                 }
             }
-            Column {
-                Button(onClick = { receivingEnabled = !receivingEnabled },
-                    modifier = Modifier.fillMaxWidth()) {
-                    Text(if (receivingEnabled) "Pause receiving" else "Enable receiving")
+
+            Surface(color = Color(0xFF171717), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Hand tracking", color = Color.White)
+                        Text(if (cameraActive && modelReady) "ACTIVE" else "NOT ACTIVE",
+                            color = if (cameraActive && modelReady) Color(0xFF9BE7B0) else Color(0xFFAAAAAA),
+                            fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("Hands detected: $handCount", color = Color(0xFFCCCCCC), fontSize = 14.sp)
+                    Text("Landmarks: ${landmarks.size} / 21", color = Color(0xFF888888), fontSize = 12.sp)
+                    cameraError?.let {
+                        Spacer(Modifier.height(6.dp))
+                        Text(it, color = Color(0xFFFFB4AB), fontSize = 12.sp)
+                    }
                 }
-                Spacer(Modifier.height(12.dp))
-                Text("Prototype 0.1.0 • Android",
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                    color = Color(0xFF666666), fontSize = 11.sp)
             }
+
+            Button(
+                onClick = {
+                    if (!cameraGranted) permissionLauncher.launch(Manifest.permission.CAMERA)
+                    else {
+                        cameraError = null
+                        cameraActive = !cameraActive
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (cameraActive) "Stop hand tracking" else if (cameraGranted) "Start hand tracking" else "Grant camera permission")
+            }
+            Text("M1 prototype • CameraX + MediaPipe", color = Color(0xFF666666),
+                modifier = Modifier.align(Alignment.CenterHorizontally), fontSize = 11.sp)
         }
+    }
+}
+
+@Composable
+private fun HandCameraPreview(
+    onHandResult: (Int, List<Pair<Float, Float>>, Boolean, String?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val executor = remember { Executors.newSingleThreadExecutor() }
+    val analyzing = remember { AtomicBoolean(false) }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { viewContext ->
+            val previewView = PreviewView(viewContext).apply {
+                scaleType = PreviewView.ScaleType.FILL_CENTER
+                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            }
+            val cameraProviderFuture = ProcessCameraProvider.getInstance(viewContext)
+            cameraProviderFuture.addListener({
+                try {
+                    val provider = cameraProviderFuture.get()
+                    val baseOptions = BaseOptions.builder()
+                        .setModelAssetPath("hand_landmarker.task")
+                        .build()
+                    val options = HandLandmarker.HandLandmarkerOptions.builder()
+                        .setBaseOptions(baseOptions)
+                        .setRunningMode(RunningMode.LIVE_STREAM)
+                        .setNumHands(1)
+                        .setMinHandDetectionConfidence(0.55f)
+                        .setMinHandPresenceConfidence(0.55f)
+                        .setMinTrackingConfidence(0.5f)
+                        .setResultListener { result: HandLandmarkerResult, _ ->
+                            val points = result.landmarks().firstOrNull()?.map {
+                                it.x() to it.y()
+                            } ?: emptyList()
+                            previewView.post {
+                                onHandResult(result.landmarks().size, points, true, null)
+                            }
+                        }
+                        .setErrorListener { error ->
+                            previewView.post {
+                                onHandResult(0, emptyList(), false, error.message ?: "Hand tracking error.")
+                            }
+                        }
+                        .build()
+                    val landmarker = HandLandmarker.createFromOptions(viewContext, options)
+
+                    val preview = Preview.Builder().build().also {
+                        it.setSurfaceProvider(previewView.surfaceProvider)
+                    }
+                    val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                    analysis.setAnalyzer(executor) { imageProxy ->
+                        try {
+                            if (analyzing.compareAndSet(false, true)) {
+                                val bitmap = imageProxy.toBitmap()
+                                val mpImage = BitmapImageBuilder(bitmap).build()
+                                landmarker.detectAsync(mpImage, imageProxy.imageInfo.timestamp)
+                            }
+                        } catch (error: Exception) {
+                            previewView.post {
+                                onHandResult(0, emptyList(), false, error.message ?: "Frame processing failed.")
+                            }
+                        } finally {
+                            analyzing.set(false)
+                            imageProxy.close()
+                        }
+                    }
+                    provider.unbindAll()
+                    provider.bindToLifecycle(
+                        lifecycleOwner,
+                        CameraSelector.DEFAULT_FRONT_CAMERA,
+                        preview,
+                        analysis
+                    )
+                } catch (error: Exception) {
+                    previewView.post {
+                        onHandResult(0, emptyList(), false, error.message ?: "Unable to start camera.")
+                    }
+                }
+            }, ContextCompat.getMainExecutor(viewContext))
+            previewView
+        }
+    )
+
+    DisposableEffect(Unit) {
+        onDispose { executor.shutdown() }
     }
 }
