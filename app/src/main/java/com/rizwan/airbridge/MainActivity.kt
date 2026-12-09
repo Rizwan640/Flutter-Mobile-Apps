@@ -64,6 +64,9 @@ private fun AirBridgeHome() {
     var landmarks by remember { mutableStateOf(emptyList<Pair<Float, Float>>()) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var modelReady by remember { mutableStateOf(false) }
+    var gestureLabel by remember { mutableStateOf("WAITING FOR HAND") }
+    var movementLabel by remember { mutableStateOf("No movement yet") }
+    val gestureTracker = remember { GestureTracker() }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -103,6 +106,9 @@ private fun AirBridgeHome() {
                             landmarks = points
                             modelReady = ready
                             cameraError = error
+                            val gesture = gestureTracker.update(count, points)
+                            gestureLabel = gesture.first
+                            movementLabel = gesture.second
                         },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -141,6 +147,10 @@ private fun AirBridgeHome() {
                     Spacer(Modifier.height(8.dp))
                     Text("Hands detected: $handCount", color = Color(0xFFCCCCCC), fontSize = 14.sp)
                     Text("Landmarks: ${landmarks.size} / 21", color = Color(0xFF888888), fontSize = 12.sp)
+                    Spacer(Modifier.height(10.dp))
+                    Text("GESTURE: $gestureLabel", color = Color(0xFFB8F2D0), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("MOVEMENT: $movementLabel", color = Color(0xFFAAAAAA), fontSize = 12.sp)
+                    Text("Try: open palm → pinch and hold → open palm to release.", color = Color(0xFF888888), fontSize = 11.sp)
                     cameraError?.let {
                         Spacer(Modifier.height(6.dp))
                         Text(it, color = Color(0xFFFFB4AB), fontSize = 12.sp)
@@ -154,6 +164,7 @@ private fun AirBridgeHome() {
                     else {
                         cameraError = null
                         cameraActive = !cameraActive
+                        if (cameraActive) { gestureTracker.reset(); gestureLabel = "WAITING FOR HAND"; movementLabel = "No movement yet" }
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -224,7 +235,7 @@ private fun HandCameraPreview(
                             if (analyzing.compareAndSet(false, true)) {
                                 val bitmap = imageProxy.toBitmap()
                                 val mpImage = BitmapImageBuilder(bitmap).build()
-                                landmarker.detectAsync(mpImage, imageProxy.imageInfo.timestamp)
+                                landmarker.detectAsync(mpImage, imageProxy.imageInfo.timestamp / 1_000_000L)
                             }
                         } catch (error: Exception) {
                             previewView.post {
