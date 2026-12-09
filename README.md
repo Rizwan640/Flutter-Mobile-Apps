@@ -7,7 +7,7 @@ Gesture-driven Android nearby sharing prototype.
 ## Current prototype
 - Kotlin + Jetpack Compose
 - CameraX + MediaPipe hand landmarks
-- Open palm, pinch/grab, hold, release, and movement feedback
+- Open palm, pinch/grab, hold, release, movement feedback, and live 4-way hand direction (left/right/up/down)
 - Nearby Connections P2P discovery and automatic app-to-app connection
 - HELLO/ACK app protocol handshake
 - User-selected content staging followed by sender pinch-and-release transfer to connected peer
@@ -24,6 +24,6 @@ Gesture-driven Android nearby sharing prototype.
 Install the same build on two Android phones with Google Play services. Start Nearby session on both and wait for peer readiness. On the receiver, start hand tracking. On the sender, stage a file once, then pinch and release to send it. On the receiver, perform a separate pinch-and-release gesture to authorize saving. To share a screenshot, tap Capture screen, approve Android's system prompt, then choose the saved screenshot from the sender's document picker.
 
 ## Limitations
-Screen capture is a separate user-consented, one-shot action; it does not silently record the screen and is not triggered by the sender's gesture. The capture service stops after one frame. Gesture sending currently operates on a file explicitly staged by the user; it does not grab arbitrary content from other apps. Stronger peer identity authentication, retry/cancel handling, and non-GMS/Huawei transport are not implemented. SHA-256 checks integrity but does not authenticate the sender. Do not use this prototype for sensitive files.
+Screen capture is a separate user-consented, one-shot action; it does not silently record the screen and is not triggered by the sender's gesture. The capture service stops after one frame. Gesture sending currently operates on a file explicitly staged by the user; it does not grab arbitrary content from other apps. Direction feedback is relative to the front-camera image and does not yet identify the physical location of another phone. Stronger peer identity authentication, retry/cancel handling, and non-GMS/Huawei transport are not implemented. SHA-256 checks integrity but does not authenticate the sender. Do not use this prototype for sensitive files.
 
 Experimental prototype, not a finished file-sharing product.
