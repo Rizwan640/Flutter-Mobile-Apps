@@ -6,6 +6,10 @@ import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.os.Build
+import android.speech.tts.TextToSpeech
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import java.io.File
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -72,10 +76,18 @@ private fun AirBridgeHome() {
     var gestureLabel by remember { mutableStateOf("WAITING FOR HAND") }
     var movementLabel by remember { mutableStateOf("No movement yet") }
     var directionLabel by remember { mutableStateOf("CENTER") }
+    var capturePromptInFlight by remember { mutableStateOf(false) }
+    var previousGesture by remember { mutableStateOf("") }
+    val speech = remember(context) { TextToSpeech(context) { } }
     val gestureTracker = remember { GestureTracker() }
     var nearbyStatus by remember { mutableStateOf("Nearby session is off") }
     var nearbyRunning by remember { mutableStateOf(false) }
-    val nearbyManager = remember(context) { NearbySessionManager(context) { nearbyStatus = it } }
+    val nearbyManager = remember(context) { NearbySessionManager(context) { message ->
+        nearbyStatus = message
+        if (message.startsWith("Received and verified:")) {
+            speech.speak("Screenshot is Received successfully", TextToSpeech.QUEUE_FLUSH, null, "airbridge_receive_success")
+        }
+    } }
     val nearbyPermissions = remember {
         buildList {
             if (Build.VERSION.SDK_INT >= 31) {
@@ -102,6 +114,7 @@ private fun AirBridgeHome() {
             ContextCompat.startForegroundService(context, serviceIntent)
             nearbyStatus = "Screen capture started • Android consent granted"
         } else {
+            capturePromptInFlight = false
             nearbyStatus = "Screen capture cancelled • no screen data was captured"
         }
     }
@@ -129,7 +142,33 @@ private fun AirBridgeHome() {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    DisposableEffect(nearbyManager) { onDispose { nearbyManager.stop() } }
+    DisposableEffect(nearbyManager) {
+        val screenshotReceiver = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: android.content.Context?, intent: Intent?) {
+                val path = intent?.getStringExtra(ScreenCaptureService.EXTRA_FILE_PATH) ?: return
+                capturePromptInFlight = false
+                val screenshot = File(path)
+                if (screenshot.exists()) {
+                    speech.speak("Screenshot is capture successfully", TextToSpeech.QUEUE_FLUSH, null, "airbridge_capture_success")
+                    nearbyManager.sendScreenshot(screenshot)
+                } else {
+                    nearbyStatus = "Screenshot capture failed: image file missing"
+                }
+            }
+        }
+        ContextCompat.registerReceiver(
+            context, screenshotReceiver,
+            IntentFilter(ScreenCaptureService.ACTION_SCREENSHOT_SAVED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        onDispose {
+            context.unregisterReceiver(screenshotReceiver)
+            nearbyManager.stop()
+        }
+    }
+    DisposableEffect(speech) {
+        onDispose { speech.stop(); speech.shutdown() }
+    }
 
     Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF090909)) {
         Column(
@@ -156,7 +195,12 @@ private fun AirBridgeHome() {
                             cameraError = error
                             val gesture = gestureTracker.update(count, points)
                             nearbyManager.onReceiverGesture(gesture.first)
-                            nearbyManager.onSenderGesture(gesture.first)
+                            if (gesture.first == "FIST" && previousGesture != "FIST" && !capturePromptInFlight) {
+                                capturePromptInFlight = true
+                                val manager = context.getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                                screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
+                            }
+                            previousGesture = gesture.first
                             gestureLabel = gesture.first
                             movementLabel = gesture.second
                             directionLabel = gesture.third
@@ -202,7 +246,7 @@ private fun AirBridgeHome() {
                     Text("GESTURE: $gestureLabel", color = Color(0xFFB8F2D0), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     Text("MOVEMENT: $movementLabel", color = Color(0xFFAAAAAA), fontSize = 12.sp)
                     Text("HAND DIRECTION: $directionLabel", color = Color(0xFFB8F2D0), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("Sender: stage content, then pinch and release. Receiver: pinch and release to drop the incoming file.", color = Color(0xFFB8F2D0), fontSize = 11.sp)
+                    Text("Close your palm to capture a screenshot (Android asks for screen-capture permission). Receiver opens palm to save the incoming screenshot.", color = Color(0xFFB8F2D0), fontSize = 11.sp)
                     cameraError?.let {
                         Spacer(Modifier.height(6.dp))
                         Text(it, color = Color(0xFFFFB4AB), fontSize = 12.sp)
@@ -264,7 +308,7 @@ private fun AirBridgeHome() {
                     ) {
                         Text("Stage content for gesture send")
                     }
-                    Text("A captured screenshot is saved to Pictures/AirBridge. Stage it above, then pinch and release to send.",
+                    Text("Close your palm to capture and automatically send a screenshot to the ready AirBridge peer.",
                         color = Color(0xFF777777), fontSize = 11.sp)
                     Text(
                         if (nearbyRunning) "Choose a file once. Your next pinch-and-release sends it to the ready peer."
@@ -275,7 +319,7 @@ private fun AirBridgeHome() {
                         color = Color(0xFF777777), fontSize = 11.sp)
                 }
             }
-            Text("M7 prototype • directional hand tracking", color = Color(0xFF666666),
+            Text("M8 prototype • fist screenshot capture and open-palm receive", color = Color(0xFF666666),
                 modifier = Modifier.align(Alignment.CenterHorizontally), fontSize = 11.sp)
         }
     }
