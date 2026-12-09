@@ -34,3 +34,10 @@
 ## Next
 - Stronger peer authentication, retry/cancel handling, and Huawei/non-GMS transport fallback.
 - Integrate sender-side grab/move/release with content selection and transfer initiation.
+
+
+## M6 — Sender gesture-triggered staged transfer
+
+The sender can now select a document once to stage its content. The app retains the selected content URI for the current Nearby session. The next pinch-release edge on the sender consumes that staged URI and starts the existing bounded file transfer. The staged item is cleared after triggering and is discarded when the Nearby session stops. The receiver still has its own pinch-release drop authorization gate.
+
+This milestone removes the need to tap a separate send button for each transfer, but it does not provide arbitrary cross-app drag capture. Content must be explicitly selected/staged first. Screenshots still require the Android MediaProjection consent flow and one-shot capture before staging. The current HELLO/ACK peer handshake remains non-cryptographic.
