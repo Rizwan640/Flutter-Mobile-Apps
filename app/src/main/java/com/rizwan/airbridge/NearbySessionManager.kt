@@ -22,6 +22,8 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
     private val receivedHello = mutableSetOf<String>()
     private val readyPeers = mutableSetOf<String>()
     private val incomingMeta = mutableMapOf<Long, TransferMeta>()
+    private val completedIncoming = mutableSetOf<Long>()
+    private val outgoingTempFiles = mutableMapOf<Long, File>()
     private val running = java.util.concurrent.atomic.AtomicBoolean(false)
     private val maxFileBytes = 50L * 1024L * 1024L
 
@@ -62,6 +64,7 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
                                         size, parts[4]
                                     )
                                     status("Incoming file prepared • waiting for payload")
+                                    finalizeIncomingIfReady(id)
                                 } else status("Incoming file rejected: size limit exceeded")
                             }
                         }
@@ -73,21 +76,20 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
             if (payload.type == Payload.Type.FILE) {
                 // File is finalized in onPayloadTransferUpdate after SUCCESS.
                 receivedFilePayloads[payload.id] = payload
+                finalizeIncomingIfReady(payload.id)
             }
         }
 
         override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {
             if (update.status == PayloadTransferUpdate.Status.SUCCESS) {
-                val payload = receivedFilePayloads.remove(update.payloadId) ?: return
-                val meta = incomingMeta.remove(update.payloadId)
-                if (meta == null) {
-                    status("File rejected: missing transfer metadata")
-                    return
-                }
-                saveReceivedFile(payload, meta)
+                outgoingTempFiles.remove(update.payloadId)?.delete()
+                completedIncoming.add(update.payloadId)
+                finalizeIncomingIfReady(update.payloadId)
             } else if (update.status == PayloadTransferUpdate.Status.FAILURE) {
                 receivedFilePayloads.remove(update.payloadId)
                 incomingMeta.remove(update.payloadId)
+                completedIncoming.remove(update.payloadId)
+                outgoingTempFiles.remove(update.payloadId)?.delete()
                 status("File transfer failed")
             } else if (update.status == PayloadTransferUpdate.Status.IN_PROGRESS) {
                 status("File transfer: " + update.bytesTransferred + " / " + update.totalBytes)
@@ -171,10 +173,11 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
             val digest = sha256(temp)
             val filePayload = Payload.fromFile(temp)
             val metadata = "AB_FILE|" + filePayload.id + "|" + name + "|" + temp.length() + "|" + digest
+            outgoingTempFiles[filePayload.id] = temp
             client.sendPayload(endpoint, listOf(Payload.fromBytes(metadata.toByteArray()), filePayload))
                 .addOnSuccessListener { status("Sending " + name + "…") }
                 .addOnFailureListener {
-                    temp.delete()
+                    outgoingTempFiles.remove(filePayload.id)?.delete()
                     status("Could not send file: " + (it.localizedMessage ?: "unknown"))
                 }
         } catch (error: Exception) {
@@ -186,6 +189,14 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
         val cursor = appContext.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
         cursor?.use { if (it.moveToFirst()) return it.getString(0) ?: "AirBridge-file" }
         return "AirBridge-file"
+    }
+
+    private fun finalizeIncomingIfReady(payloadId: Long) {
+        if (!completedIncoming.contains(payloadId)) return
+        val payload = receivedFilePayloads.remove(payloadId) ?: return
+        val meta = incomingMeta.remove(payloadId) ?: return
+        completedIncoming.remove(payloadId)
+        saveReceivedFile(payload, meta)
     }
 
     private fun saveReceivedFile(payload: Payload, meta: TransferMeta) {
@@ -256,6 +267,9 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
         readyPeers.clear()
         incomingMeta.clear()
         receivedFilePayloads.clear()
+        completedIncoming.clear()
+        outgoingTempFiles.values.forEach { it.delete() }
+        outgoingTempFiles.clear()
         status("Nearby session stopped")
     }
 }
