@@ -26,6 +26,8 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
     private val outgoingTempFiles = mutableMapOf<Long, File>()
     private val dropPrompted = mutableSetOf<Long>()
     private var lastReceiverGesture = "WAITING FOR HAND"
+    private var lastSenderGesture = "WAITING FOR HAND"
+    @Volatile private var stagedSendUri: Uri? = null
     @Volatile private var receiverDropAuthorizedUntil = 0L
     private val running = java.util.concurrent.atomic.AtomicBoolean(false)
     private val maxFileBytes = 50L * 1024L * 1024L
@@ -51,6 +53,34 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
         status("Drop gesture detected • checking incoming file")
         val pendingIds = (completedIncoming + incomingMeta.keys + receivedFilePayloads.keys).toSet()
         pendingIds.forEach { finalizeIncomingIfReady(it) }
+    }
+
+    /** Keep a user-selected URI ready; the sender's next pinch-release starts transfer. */
+    @Synchronized
+    fun stageFile(uri: Uri) {
+        if (!running.get()) {
+            status("Start the nearby session before staging content")
+            return
+        }
+        if (readyPeers.isEmpty()) {
+            status("No AirBridge peer is ready yet")
+            return
+        }
+        stagedSendUri = uri
+        lastSenderGesture = "WAITING FOR HAND"
+        status("Content staged • pinch and release to send")
+    }
+
+    /** Sender-side release edge consumes the staged item exactly once. */
+    @Synchronized
+    fun onSenderGesture(gesture: String) {
+        val releaseEdge = gesture == "RELEASE" && lastSenderGesture != "RELEASE"
+        lastSenderGesture = gesture
+        if (!releaseEdge || !running.get()) return
+        val uri = stagedSendUri ?: return
+        stagedSendUri = null
+        status("Sender drop gesture detected • preparing transfer")
+        sendFile(uri)
     }
 
     private val payloadCallback = object : PayloadCallback() {
@@ -306,6 +336,8 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
         incomingMeta.clear()
         dropPrompted.clear()
         lastReceiverGesture = "WAITING FOR HAND"
+        lastSenderGesture = "WAITING FOR HAND"
+        stagedSendUri = null
         receiverDropAuthorizedUntil = 0L
         receivedFilePayloads.clear()
         completedIncoming.clear()
