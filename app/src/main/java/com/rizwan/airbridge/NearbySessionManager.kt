@@ -33,6 +33,8 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
         android.os.Handler(android.os.Looper.getMainLooper()).post { onStatus(message) }
     }
 
+    private val receivedFilePayloads = mutableMapOf<Long, Payload>()
+
     private val payloadCallback = object : PayloadCallback() {
         override fun onPayloadReceived(endpointId: String, payload: Payload) {
             when (payload.type) {
@@ -74,7 +76,6 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
                 else -> Unit
             }
             if (payload.type == Payload.Type.FILE) {
-                // File is finalized in onPayloadTransferUpdate after SUCCESS.
                 receivedFilePayloads[payload.id] = payload
                 finalizeIncomingIfReady(payload.id)
             }
@@ -96,8 +97,6 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
             }
         }
     }
-
-    private val receivedFilePayloads = mutableMapOf<Long, Payload>()
 
     private val connectionLifecycle = object : ConnectionLifecycleCallback() {
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
@@ -174,11 +173,21 @@ class NearbySessionManager(context: Context, private val onStatus: (String) -> U
             val filePayload = Payload.fromFile(temp)
             val metadata = "AB_FILE|" + filePayload.id + "|" + name + "|" + temp.length() + "|" + digest
             outgoingTempFiles[filePayload.id] = temp
-            client.sendPayload(endpoint, listOf(Payload.fromBytes(metadata.toByteArray()), filePayload))
-                .addOnSuccessListener { status("Sending " + name + "…") }
-                .addOnFailureListener {
+
+            // Nearby Connections accepts one Payload per sendPayload call.
+            // Send metadata first, then send the file only after metadata is queued successfully.
+            client.sendPayload(endpoint, Payload.fromBytes(metadata.toByteArray()))
+                .addOnSuccessListener {
+                    client.sendPayload(endpoint, filePayload)
+                        .addOnSuccessListener { status("Sending " + name + "…") }
+                        .addOnFailureListener { error ->
+                            outgoingTempFiles.remove(filePayload.id)?.delete()
+                            status("Could not send file: " + (error.localizedMessage ?: "unknown"))
+                        }
+                }
+                .addOnFailureListener { error ->
                     outgoingTempFiles.remove(filePayload.id)?.delete()
-                    status("Could not send file: " + (it.localizedMessage ?: "unknown"))
+                    status("Could not send file metadata: " + (error.localizedMessage ?: "unknown"))
                 }
         } catch (error: Exception) {
             status("File preparation failed: " + (error.localizedMessage ?: "unknown"))
