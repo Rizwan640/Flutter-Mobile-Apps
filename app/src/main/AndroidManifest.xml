@@ -21,6 +21,20 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-started persistent AirBridge camera-based background hand tracking with an ongoing notification." />
         </service>
+
+        <service
+            android:name=".AirBridgeAccessibilityService"
+            android:exported="true"
+            android:label="AirBridge Screenshot Gesture"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/airbridge_accessibility_service" />
+        </service>
+
         <activity
             android:name=".MainActivity"
             android:exported="true">
