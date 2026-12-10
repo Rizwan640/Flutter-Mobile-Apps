@@ -86,9 +86,11 @@ object AirBridgeTransferManager {
                         socket.close()
                         continue
                     }
+                    val contentType = Regex("(?i)Content-Type: ([^\\r\\n]+)").find(header)?.groupValues?.get(1)?.trim() ?: "image/png"
+                    val extension = if (contentType.equals("image/jpeg", true)) "jpg" else "png"
                     val values = ContentValues().apply {
-                        put(MediaStore.Images.Media.DISPLAY_NAME, "AirBridge_${System.currentTimeMillis()}.jpg")
-                        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                        put(MediaStore.Images.Media.DISPLAY_NAME, "AirBridge_${System.currentTimeMillis()}.$extension")
+                        put(MediaStore.Images.Media.MIME_TYPE, contentType)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                             put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AirBridge")
                             put(MediaStore.Images.Media.IS_PENDING, 1)
