@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         applicationId = "com.rizwan.airbridge"
-        minSdk = 26
+        minSdk = 28
         targetSdk = 35
         versionCode = 5
         versionName = "0.5.0"
@@ -18,12 +18,19 @@ android {
 
     buildFeatures { compose = true }
 
+    androidResources {
+        noCompress += listOf("task")
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
 }
+
+extra["ASSET_DIR"] = "$projectDir/src/main/assets"
+apply(from = "download_tasks.gradle.kts")
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2025.02.00")
@@ -37,5 +44,5 @@ dependencies {
     implementation("androidx.camera:camera-core:1.4.2")
     implementation("androidx.camera:camera-camera2:1.4.2")
     implementation("androidx.camera:camera-lifecycle:1.4.2")
-    implementation("com.google.mlkit:hand-detection:16.0.0-beta1")
+    implementation("com.google.mediapipe:tasks-vision:0.10.35")
 }
