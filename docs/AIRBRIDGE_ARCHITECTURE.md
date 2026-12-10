@@ -1,14 +1,12 @@
-# AirBridge — Blank Application Shell
+# AirBridge — Background Service
 
-The current application intentionally contains no user-facing features.
+The app UI remains an empty black screen. On launch, MainActivity starts a foreground service.
 
-- Launch screen: empty black screen.
-- No camera or microphone use.
-- No hand tracking or gesture processing.
-- No screenshot or screen recording capability.
-- No voice announcements or text-to-speech.
-- No Nearby Connections, Bluetooth, Wi-Fi discovery, or file transfer.
-- No feature-specific runtime permissions or background services.
+- The service displays an ongoing notification.
+- Text-to-speech announces: "The application is running on background" once when explicitly started from the Activity.
+- START_STICKY requests that Android recreate the service if the process is reclaimed, but Android does not guarantee continuous execution.
+- Swiping the Activity from Recents does not intentionally stop the service.
+- Force-stop, reboot, OEM battery controls, and Android system policy can stop or restrict it.
+- No camera, microphone, gesture, screenshot, Nearby, or file-transfer functionality is present.
 
-Package: `com.rizwan.airbridge`
-Minimum Android version: API 26.
+The foreground service is declared as specialUse with a descriptive subtype and is user-started from the visible Activity.
