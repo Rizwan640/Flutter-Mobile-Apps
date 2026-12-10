@@ -135,6 +135,7 @@ class BackgroundKeepAliveService : LifecycleService() {
 
         var bitmap: Bitmap? = null
         var rotatedBitmap: Bitmap? = null
+        var proxyClosed = false
         try {
             bitmap = Bitmap.createBitmap(
                 imageProxy.width,
@@ -145,6 +146,7 @@ class BackgroundKeepAliveService : LifecycleService() {
             val rotation = imageProxy.imageInfo.rotationDegrees
             val timestampMs = imageProxy.imageInfo.timestamp / 1_000_000L
             imageProxy.close()
+            proxyClosed = true
 
             val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
             rotatedBitmap = Bitmap.createBitmap(
@@ -169,15 +171,8 @@ class BackgroundKeepAliveService : LifecycleService() {
         } finally {
             if (rotatedBitmap !== bitmap) rotatedBitmap?.recycle()
             bitmap?.recycle()
-            if (imageProxyIsOpen(imageProxy)) imageProxy.close()
+            if (!proxyClosed) imageProxy.close()
         }
-    }
-
-    private fun imageProxyIsOpen(imageProxy: ImageProxy): Boolean = try {
-        imageProxy.imageInfo
-        true
-    } catch (_: Exception) {
-        false
     }
 
     private fun updateNotification(message: String) {
