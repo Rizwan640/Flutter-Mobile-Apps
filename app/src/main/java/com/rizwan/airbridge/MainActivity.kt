@@ -29,7 +29,12 @@ import androidx.core.content.ContextCompat
 class MainActivity : ComponentActivity() {
     private val cameraPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) startAirBridgeService()
+            if (granted) requestPhotoPermissionAndStartService()
+        }
+
+    private val photoPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            startAirBridgeService()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -38,7 +43,7 @@ class MainActivity : ComponentActivity() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
         ) {
-            startAirBridgeService()
+            requestPhotoPermissionAndStartService()
         } else {
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
@@ -51,6 +56,19 @@ class MainActivity : ComponentActivity() {
                     }
                 )
             }
+        }
+    }
+
+    private fun requestPhotoPermissionAndStartService() {
+        val permission = if (android.os.Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
+            startAirBridgeService()
+        } else {
+            photoPermissionLauncher.launch(permission)
         }
     }
 
@@ -83,7 +101,7 @@ private fun ScreenshotGestureSetup(onOpenAccessibilitySettings: () -> Unit) {
             )
             Spacer(Modifier.height(16.dp))
             Text(
-                text = "Enable the accessibility service to let a fist gesture trigger Android's system screenshot action.",
+                text = "Close your fist to capture a screenshot. Open your palm on another AirBridge device on the same Wi-Fi to receive it.",
                 color = Color.LightGray,
                 style = MaterialTheme.typography.bodyLarge
             )
@@ -93,7 +111,7 @@ private fun ScreenshotGestureSetup(onOpenAccessibilitySettings: () -> Unit) {
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                text = "In Accessibility settings, open AirBridge Screenshot Gesture and turn it on. Camera permission is also required.",
+                text = "Enable AirBridge Screenshot Gesture in Accessibility settings. Camera and photo access are required for screenshot capture and transfer.",
                 color = Color.Gray,
                 style = MaterialTheme.typography.bodySmall
             )
