@@ -31,6 +31,7 @@ object AirBridgeTransferManager {
     @Volatile private var registration: NsdManager.RegistrationListener? = null
     @Volatile private var discovery: NsdManager.DiscoveryListener? = null
     @Volatile private var serverStarted = false
+    @Volatile private var ownServiceName = ""
 
     private data class Peer(val host: String, val port: Int, val name: String)
 
@@ -178,8 +179,12 @@ object AirBridgeTransferManager {
         val app = context ?: return
         val manager = app.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
         nsd = manager
+        val deviceSuffix = android.provider.Settings.Secure.getString(
+            app.contentResolver, android.provider.Settings.Secure.ANDROID_ID
+        )?.takeLast(4) ?: "device"
+        ownServiceName = "AirBridge-${Build.MODEL.replace(Regex("[^A-Za-z0-9_-]"), "")}-$deviceSuffix"
         val info = NsdServiceInfo().apply {
-            serviceName = "AirBridge-${Build.MODEL.replace(Regex("[^A-Za-z0-9_-]"), "")}-${android.provider.Settings.Secure.getString(app.contentResolver, android.provider.Settings.Secure.ANDROID_ID)?.takeLast(4) ?: "device"}"
+            serviceName = ownServiceName
             serviceType = SERVICE_TYPE
             port = PORT
         }
@@ -195,7 +200,7 @@ object AirBridgeTransferManager {
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) = Unit
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (serviceInfo.serviceName.startsWith("AirBridge-")) {
+                if (serviceInfo.serviceName.startsWith("AirBridge-") && serviceInfo.serviceName != ownServiceName) {
                     try {
                         manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
                             override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
