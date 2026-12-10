@@ -4,6 +4,12 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import android.database.ContentObserver
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import java.io.File
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Matrix
@@ -36,11 +42,17 @@ class BackgroundKeepAliveService : LifecycleService() {
     private var lastHandCount = -1
     private var fistGestureLatched = false
     private var lastScreenshotRequestAt = 0L
+    private var openPalmGestureLatched = false
+    private var lastTransferRequestAt = 0L
+    private var pendingScreenshotSinceSeconds = 0L
+    private var screenshotObserver: ContentObserver? = null
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
         startAsCameraForegroundService()
+        AirBridgeTransferManager.start(applicationContext)
+        registerScreenshotObserver()
         startHandTracking()
     }
 
@@ -184,34 +196,102 @@ class BackgroundKeepAliveService : LifecycleService() {
         val hand = result.landmarks().firstOrNull()
         if (hand == null || hand.size < 21) {
             fistGestureLatched = false
+            openPalmGestureLatched = false
             return
         }
 
         val wrist = hand[0]
-        val curledFingerPairs = listOf(8 to 6, 12 to 10, 16 to 14, 20 to 18)
-        val curledCount = curledFingerPairs.count { (tipIndex, pipIndex) ->
-            distance(hand[tipIndex], wrist) < distance(hand[pipIndex], wrist) * 0.95f
+        val fingerPairs = listOf(8 to 6, 12 to 10, 16 to 14, 20 to 18)
+        val curledCount = fingerPairs.count { (tip, pip) ->
+            distance(hand[tip], wrist) < distance(hand[pip], wrist) * 0.95f
+        }
+        val openCount = fingerPairs.count { (tip, pip) ->
+            distance(hand[tip], wrist) > distance(hand[pip], wrist) * 1.12f
         }
         val isFist = curledCount >= 3
+        val isOpenPalm = openCount >= 3
 
-        if (!isFist) {
-            fistGestureLatched = false
-            return
-        }
+        if (!isFist) fistGestureLatched = false
+        if (!isOpenPalm) openPalmGestureLatched = false
 
         val now = SystemClock.elapsedRealtime()
-        if (fistGestureLatched || now - lastScreenshotRequestAt < SCREENSHOT_COOLDOWN_MS) {
+        if (isFist && !fistGestureLatched && now - lastScreenshotRequestAt >= SCREENSHOT_COOLDOWN_MS) {
+            fistGestureLatched = true
+            lastScreenshotRequestAt = now
+            if (AirBridgeAccessibilityService.requestSystemScreenshot()) {
+                pendingScreenshotSinceSeconds = System.currentTimeMillis() / 1000L
+                updateNotification("Fist detected · Capturing screenshot")
+                Handler(Looper.getMainLooper()).postDelayed({ findNewScreenshot(0) }, 700L)
+            } else {
+                updateNotification("Fist detected · Enable AirBridge Accessibility")
+            }
+        }
+
+        if (isOpenPalm && !openPalmGestureLatched && now - lastTransferRequestAt >= TRANSFER_COOLDOWN_MS) {
+            openPalmGestureLatched = true
+            lastTransferRequestAt = now
+            updateNotification("Open palm detected · Looking for AirBridge device")
+            AirBridgeTransferManager.requestLatestFromPeer()
+        }
+    }
+
+    private fun registerScreenshotObserver() {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                if (pendingScreenshotSinceSeconds > 0L) findNewScreenshot(0)
+            }
+        }
+        screenshotObserver = observer
+        try {
+            contentResolver.registerContentObserver(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer
+            )
+        } catch (_: Exception) { }
+    }
+
+    private fun findNewScreenshot(attempt: Int) {
+        if (pendingScreenshotSinceSeconds <= 0L || attempt >= 8) return
+        try {
+            val projection = arrayOf(
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.DATE_ADDED,
+                MediaStore.Images.Media.RELATIVE_PATH
+            )
+            contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                "${MediaStore.Images.Media.DATE_ADDED} >= ?",
+                arrayOf((pendingScreenshotSinceSeconds - 1L).toString()),
+                "${MediaStore.Images.Media.DATE_ADDED} DESC"
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)) ?: ""
+                    val pathIndex = cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+                    val relativePath = if (pathIndex >= 0) cursor.getString(pathIndex) ?: "" else ""
+                    if (!name.contains("screenshot", ignoreCase = true) &&
+                        !relativePath.contains("screenshot", ignoreCase = true)
+                    ) continue
+                    val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID))
+                    val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString())
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        val copy = File(cacheDir, "airbridge_latest_screenshot.jpg")
+                        copy.outputStream().use { output -> input.copyTo(output) }
+                        AirBridgeTransferManager.setLatestScreenshot(copy)
+                        pendingScreenshotSinceSeconds = 0L
+                        updateNotification("Screenshot ready · Show open palm on receiving device")
+                        return
+                    }
+                }
+            }
+        } catch (_: SecurityException) {
+            updateNotification("Allow photo access to share screenshots")
+            pendingScreenshotSinceSeconds = 0L
             return
-        }
-
-        fistGestureLatched = true
-        lastScreenshotRequestAt = now
-
-        if (AirBridgeAccessibilityService.requestSystemScreenshot()) {
-            updateNotification("Fist detected · Screenshot action requested")
-        } else {
-            updateNotification("Fist detected · Enable AirBridge Accessibility")
-        }
+        } catch (_: Exception) { }
+        Handler(Looper.getMainLooper()).postDelayed({ findNewScreenshot(attempt + 1) }, 500L)
     }
 
     private fun distance(
@@ -273,6 +353,8 @@ class BackgroundKeepAliveService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        screenshotObserver?.let { contentResolver.unregisterContentObserver(it) }
+        screenshotObserver = null
         cameraProvider?.unbindAll()
         cameraProvider = null
         cameraExecutor?.shutdown()
@@ -293,5 +375,6 @@ class BackgroundKeepAliveService : LifecycleService() {
         private const val NOTIFICATION_ID = 4101
         private const val HAND_LANDMARKER_MODEL = "hand_landmarker.task"
         private const val SCREENSHOT_COOLDOWN_MS = 1800L
+        private const val TRANSFER_COOLDOWN_MS = 2500L
     }
 }
