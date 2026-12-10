@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="airbridge_accessibility_description">Allows AirBridge to trigger the Android system screenshot action when a fist gesture is detected. Camera hand tracking runs only while AirBridge is active.</string>
+</resources>
