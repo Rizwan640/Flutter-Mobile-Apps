@@ -1,13 +1,15 @@
 # AirBridge
 
-AirBridge is currently an intentionally blank Android application shell.
+AirBridge currently launches to an empty black screen and starts a persistent Android foreground service.
 
-## Current state
-- The app launches to an empty black screen.
-- No camera, hand tracking, gesture recognition, screenshot capture, voice announcements, Nearby discovery, or file transfer features are active.
-- Feature-related Android permissions and service declarations have been removed.
-- Package: `com.rizwan.airbridge`
-- Minimum Android version: Android 8.0 (API 26)
+## Background mode
+- Starts automatically when the user opens AirBridge.
+- Continues after the Activity is closed or the app is swiped from Recents, subject to Android system and manufacturer restrictions.
+- Displays an ongoing notification while active.
+- Speaks: "The application is running on background" when the service is started by the user opening the app.
+- No camera, hand tracking, screenshot capture, Nearby discovery, or file transfer features are included.
 
-## Build
-GitHub Actions builds a debug APK and publishes it as the `AirBridge-blank-debug-apk` artifact.
+The service uses Android's special-use foreground-service type. Android may stop it under force-stop, battery-management, or system restrictions. It does not silently relaunch after a force-stop or guarantee startup after reboot.
+
+Package: `com.rizwan.airbridge`
+Minimum Android version: API 26.
