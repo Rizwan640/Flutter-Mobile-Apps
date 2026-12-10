@@ -22,16 +22,10 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
-      - name: Download MediaPipe hand landmark model
-        run: |
-          mkdir -p app/src/main/assets
-          curl -L --fail --retry 3 \
-            https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task \
-            -o app/src/main/assets/hand_landmarker.task
-      - name: Build debug APK
+      - name: Build blank debug APK
         run: gradle assembleDebug
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: AirBridge-debug-apk
+          name: AirBridge-blank-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
