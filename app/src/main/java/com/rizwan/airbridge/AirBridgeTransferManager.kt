@@ -50,7 +50,13 @@ object AirBridgeTransferManager {
     fun requestLatestFromPeer() {
         val app = context ?: return
         io.execute {
-            for ((_, peer) in peers.entries.sortedBy { it.key }) {
+            for (discoveryAttempt in 0 until 6) {
+                val discoveredPeers = peers.entries.sortedBy { it.key }
+                if (discoveredPeers.isEmpty()) {
+                    Thread.sleep(700L)
+                    continue
+                }
+                for ((_, peer) in discoveredPeers) {
                 try {
                     val socket = Socket()
                     socket.connect(java.net.InetSocketAddress(peer.host, peer.port), 1800)
@@ -125,6 +131,8 @@ object AirBridgeTransferManager {
                 } catch (_: Exception) {
                     // Try the next discovered AirBridge device.
                 }
+                }
+                Thread.sleep(500L)
             }
         }
     }
