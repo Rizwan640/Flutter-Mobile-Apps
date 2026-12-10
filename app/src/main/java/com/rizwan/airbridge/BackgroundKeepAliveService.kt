@@ -3,7 +3,6 @@ package com.rizwan.airbridge
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
@@ -23,6 +22,7 @@ import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
+import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarkerResult
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -34,6 +34,8 @@ class BackgroundKeepAliveService : LifecycleService() {
     private var handLandmarker: HandLandmarker? = null
     private var cameraExecutor: ExecutorService? = null
     private var lastHandCount = -1
+    private var fistGestureLatched = false
+    private var lastScreenshotRequestAt = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -48,7 +50,7 @@ class BackgroundKeepAliveService : LifecycleService() {
             announcedThisStart = true
             announceRunning()
         }
-        return Service.START_STICKY
+        return START_STICKY
     }
 
     private fun startAsCameraForegroundService() {
@@ -160,12 +162,15 @@ class BackgroundKeepAliveService : LifecycleService() {
             )
             val mpImage = BitmapImageBuilder(rotatedBitmap).build()
             val result = landmarker.detectForVideo(mpImage, timestampMs)
-            val count = result.landmarks().size
-            if (count != lastHandCount) {
-                lastHandCount = count
-                val status = if (count == 1) "1 hand detected" else "$count hands detected"
+            val handCount = result.landmarks().size
+
+            if (handCount != lastHandCount) {
+                lastHandCount = handCount
+                val status = if (handCount == 1) "1 hand detected" else "$handCount hands detected"
                 updateNotification("Hand tracking active · $status")
             }
+
+            processFistGesture(result)
         } catch (error: Exception) {
             updateNotification("Hand tracking active · Camera analyzing")
         } finally {
@@ -173,6 +178,50 @@ class BackgroundKeepAliveService : LifecycleService() {
             bitmap?.recycle()
             if (!proxyClosed) imageProxy.close()
         }
+    }
+
+    private fun processFistGesture(result: HandLandmarkerResult) {
+        val hand = result.landmarks().firstOrNull()
+        if (hand == null || hand.size < 21) {
+            fistGestureLatched = false
+            return
+        }
+
+        val wrist = hand[0]
+        val curledFingerPairs = listOf(8 to 6, 12 to 10, 16 to 14, 20 to 18)
+        val curledCount = curledFingerPairs.count { (tipIndex, pipIndex) ->
+            distance(hand[tipIndex], wrist) < distance(hand[pipIndex], wrist) * 0.95f
+        }
+        val isFist = curledCount >= 3
+
+        if (!isFist) {
+            fistGestureLatched = false
+            return
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        if (fistGestureLatched || now - lastScreenshotRequestAt < SCREENSHOT_COOLDOWN_MS) {
+            return
+        }
+
+        fistGestureLatched = true
+        lastScreenshotRequestAt = now
+
+        if (AirBridgeAccessibilityService.requestSystemScreenshot()) {
+            updateNotification("Fist detected · Screenshot action requested")
+        } else {
+            updateNotification("Fist detected · Enable AirBridge Accessibility")
+        }
+    }
+
+    private fun distance(
+        first: com.google.mediapipe.tasks.components.containers.NormalizedLandmark,
+        second: com.google.mediapipe.tasks.components.containers.NormalizedLandmark
+    ): Float {
+        val dx = first.x() - second.x()
+        val dy = first.y() - second.y()
+        val dz = first.z() - second.z()
+        return kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
     }
 
     private fun updateNotification(message: String) {
@@ -243,5 +292,6 @@ class BackgroundKeepAliveService : LifecycleService() {
         private const val CHANNEL_ID = "airbridge_background"
         private const val NOTIFICATION_ID = 4101
         private const val HAND_LANDMARKER_MODEL = "hand_landmarker.task"
+        private const val SCREENSHOT_COOLDOWN_MS = 1800L
     }
 }
