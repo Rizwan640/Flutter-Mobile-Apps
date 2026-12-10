@@ -258,7 +258,8 @@ class BackgroundKeepAliveService : LifecycleService() {
                 MediaStore.Images.Media._ID,
                 MediaStore.Images.Media.DISPLAY_NAME,
                 MediaStore.Images.Media.DATE_ADDED,
-                MediaStore.Images.Media.RELATIVE_PATH
+                MediaStore.Images.Media.RELATIVE_PATH,
+                MediaStore.Images.Media.MIME_TYPE
             )
             contentResolver.query(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
@@ -274,10 +275,13 @@ class BackgroundKeepAliveService : LifecycleService() {
                     if (!name.contains("screenshot", ignoreCase = true) &&
                         !relativePath.contains("screenshot", ignoreCase = true)
                     ) continue
+                    val mimeIndex = cursor.getColumnIndex(MediaStore.Images.Media.MIME_TYPE)
+                    val mimeType = if (mimeIndex >= 0) cursor.getString(mimeIndex) ?: "image/png" else "image/png"
+                    val extension = if (mimeType == "image/jpeg") "jpg" else "png"
                     val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID))
                     val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString())
                     contentResolver.openInputStream(uri)?.use { input ->
-                        val copy = File(cacheDir, "airbridge_latest_screenshot.jpg")
+                        val copy = File(cacheDir, "airbridge_latest_screenshot.$extension")
                         copy.outputStream().use { output -> input.copyTo(output) }
                         AirBridgeTransferManager.setLatestScreenshot(copy)
                         pendingScreenshotSinceSeconds = 0L
