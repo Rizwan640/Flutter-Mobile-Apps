@@ -79,9 +79,9 @@ object AirBridgeTransferManager {
                         socket.close()
                         continue
                     }
-                    val length = Regex("(?i)Content-Length: (\\d+)").find(header)?.groupValues?.get(1)?.toIntOrNull()
-                        ?: run { socket.close(); continue }
-                    if (length <= 0 || length > 50 * 1024 * 1024) {
+                    val lengthText = Regex("(?i)Content-Length: (\\d+)").find(header)?.groupValues?.get(1)
+                    val length = lengthText?.toIntOrNull()
+                    if (length == null || length <= 0 || length > 50 * 1024 * 1024) {
                         socket.close()
                         continue
                     }
