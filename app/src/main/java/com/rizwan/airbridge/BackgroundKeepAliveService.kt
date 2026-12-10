@@ -6,21 +6,23 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
-import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.handdetection.HandDetection
-import com.google.mlkit.vision.handdetection.HandDetector
-import com.google.mlkit.vision.handdetection.HandDetectorOptions
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -29,7 +31,7 @@ class BackgroundKeepAliveService : LifecycleService() {
     private var textToSpeech: TextToSpeech? = null
     private var announcedThisStart = false
     private var cameraProvider: ProcessCameraProvider? = null
-    private var handDetector: HandDetector? = null
+    private var handLandmarker: HandLandmarker? = null
     private var cameraExecutor: ExecutorService? = null
     private var lastHandCount = -1
 
@@ -50,7 +52,7 @@ class BackgroundKeepAliveService : LifecycleService() {
     }
 
     private fun startAsCameraForegroundService() {
-        val notification = buildNotification("Starting hand tracking…")
+        val notification = buildNotification("Loading hand tracking model…")
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(
                 NOTIFICATION_ID,
@@ -71,16 +73,30 @@ class BackgroundKeepAliveService : LifecycleService() {
 
     private fun startHandTracking() {
         if (cameraExecutor != null) return
-
-        val options = HandDetectorOptions.Builder()
-            .setPerformanceMode(HandDetectorOptions.PERFORMANCE_MODE_FAST)
-            .setLandmarkMode(HandDetectorOptions.LANDMARK_MODE_ALL)
-            .setClassificationMode(HandDetectorOptions.CLASSIFICATION_MODE_ALL)
-            .setMaxNumHands(2)
-            .build()
-        handDetector = HandDetection.getClient(options)
         cameraExecutor = Executors.newSingleThreadExecutor()
 
+        cameraExecutor?.execute {
+            try {
+                val baseOptions = BaseOptions.builder()
+                    .setModelAssetPath(HAND_LANDMARKER_MODEL)
+                    .build()
+                val options = HandLandmarker.HandLandmarkerOptions.builder()
+                    .setBaseOptions(baseOptions)
+                    .setRunningMode(RunningMode.VIDEO)
+                    .setNumHands(2)
+                    .setMinHandDetectionConfidence(0.5f)
+                    .setMinTrackingConfidence(0.5f)
+                    .setMinHandPresenceConfidence(0.5f)
+                    .build()
+                handLandmarker = HandLandmarker.createFromOptions(this, options)
+                ContextCompat.getMainExecutor(this).execute { bindCameraAnalysis() }
+            } catch (error: Exception) {
+                updateNotification("Hand tracking model could not start")
+            }
+        }
+    }
+
+    private fun bindCameraAnalysis() {
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
             try {
@@ -88,10 +104,12 @@ class BackgroundKeepAliveService : LifecycleService() {
                 cameraProvider = provider
 
                 val analysis = ImageAnalysis.Builder()
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
 
-                analysis.setAnalyzer(cameraExecutor!!) { imageProxy ->
+                val executor = cameraExecutor ?: return@addListener
+                analysis.setAnalyzer(executor) { imageProxy ->
                     analyzeFrame(imageProxy)
                 }
 
@@ -101,46 +119,70 @@ class BackgroundKeepAliveService : LifecycleService() {
                     CameraSelector.DEFAULT_FRONT_CAMERA,
                     analysis
                 )
-                updateNotification("Hand tracking active · Waiting for a hand")
+                updateNotification("Hand tracking active · Show your hand")
             } catch (error: Exception) {
-                updateNotification("Hand tracking unavailable · Check camera permission")
+                updateNotification("Hand tracking unavailable · Check camera access")
             }
         }, ContextCompat.getMainExecutor(this))
     }
 
-    @OptIn(ExperimentalGetImage::class)
     private fun analyzeFrame(imageProxy: ImageProxy) {
-        val mediaImage = imageProxy.image
-        val detector = handDetector
-        if (mediaImage == null || detector == null) {
+        val landmarker = handLandmarker
+        if (landmarker == null) {
             imageProxy.close()
             return
         }
 
-        val inputImage = InputImage.fromMediaImage(
-            mediaImage,
-            imageProxy.imageInfo.rotationDegrees
-        )
-        detector.process(inputImage)
-            .addOnSuccessListener { hands ->
-                val count = hands.size
-                if (count != lastHandCount) {
-                    lastHandCount = count
-                    val status = if (count == 1) "1 hand detected" else "$count hands detected"
-                    updateNotification("Hand tracking active · $status")
-                }
+        var bitmap: Bitmap? = null
+        var rotatedBitmap: Bitmap? = null
+        try {
+            bitmap = Bitmap.createBitmap(
+                imageProxy.width,
+                imageProxy.height,
+                Bitmap.Config.ARGB_8888
+            )
+            bitmap.copyPixelsFromBuffer(imageProxy.planes[0].buffer)
+            val rotation = imageProxy.imageInfo.rotationDegrees
+            val timestampMs = imageProxy.imageInfo.timestamp / 1_000_000L
+            imageProxy.close()
+
+            val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
+            rotatedBitmap = Bitmap.createBitmap(
+                bitmap,
+                0,
+                0,
+                bitmap.width,
+                bitmap.height,
+                matrix,
+                true
+            )
+            val mpImage = BitmapImageBuilder(rotatedBitmap).build()
+            val result = landmarker.detectForVideo(mpImage, timestampMs)
+            val count = result.landmarks().size
+            if (count != lastHandCount) {
+                lastHandCount = count
+                val status = if (count == 1) "1 hand detected" else "$count hands detected"
+                updateNotification("Hand tracking active · $status")
             }
-            .addOnFailureListener {
-                updateNotification("Hand tracking active · Analyzing camera")
-            }
-            .addOnCompleteListener {
-                imageProxy.close()
-            }
+        } catch (error: Exception) {
+            updateNotification("Hand tracking active · Camera analyzing")
+        } finally {
+            if (rotatedBitmap !== bitmap) rotatedBitmap?.recycle()
+            bitmap?.recycle()
+            if (imageProxyIsOpen(imageProxy)) imageProxy.close()
+        }
+    }
+
+    private fun imageProxyIsOpen(imageProxy: ImageProxy): Boolean = try {
+        imageProxy.imageInfo
+        true
+    } catch (_: Exception) {
+        false
     }
 
     private fun updateNotification(message: String) {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, buildNotification(message))
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, buildNotification(message))
     }
 
     private fun announceRunning() {
@@ -191,8 +233,8 @@ class BackgroundKeepAliveService : LifecycleService() {
         cameraProvider = null
         cameraExecutor?.shutdown()
         cameraExecutor = null
-        handDetector?.close()
-        handDetector = null
+        handLandmarker?.close()
+        handLandmarker = null
         textToSpeech?.stop()
         textToSpeech?.shutdown()
         textToSpeech = null
@@ -205,5 +247,6 @@ class BackgroundKeepAliveService : LifecycleService() {
         const val EXTRA_ANNOUNCE_START = "announce_background_start"
         private const val CHANNEL_ID = "airbridge_background"
         private const val NOTIFICATION_ID = 4101
+        private const val HAND_LANDMARKER_MODEL = "hand_landmarker.task"
     }
 }
