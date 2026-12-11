@@ -46,6 +46,8 @@ class BackgroundKeepAliveService : LifecycleService() {
     private var fistGestureLatched = false
     private var lastScreenshotRequestAt = 0L
     private var openPalmGestureLatched = false
+    private var candidateGesture = 0
+    private var candidateSinceMs = 0L
     private var lastTransferRequestAt = 0L
     private var pendingScreenshotSinceSeconds = 0L
     private var screenshotObserver: ContentObserver? = null
@@ -203,6 +205,29 @@ class BackgroundKeepAliveService : LifecycleService() {
         if (hand == null || hand.size < 21) {
             fistGestureLatched = false
             openPalmGestureLatched = false
+            candidateGesture = 0
+            candidateSinceMs = 0L
+            return
+        }
+
+        // Approximate 30-50 cm using apparent hand size in the camera frame.
+        // This is a visual proxy, not a precise physical distance measurement.
+        val xs = hand.map { it.x() }
+        val ys = hand.map { it.y() }
+        val handWidth = (xs.maxOrNull() ?: 0f) - (xs.minOrNull() ?: 0f)
+        val handHeight = (ys.maxOrNull() ?: 0f) - (ys.minOrNull() ?: 0f)
+        val centerX = ((xs.minOrNull() ?: 0f) + (xs.maxOrNull() ?: 0f)) / 2f
+        val centerY = ((ys.minOrNull() ?: 0f) + (ys.maxOrNull() ?: 0f)) / 2f
+        val withinDistanceBand = handWidth in MIN_HAND_WIDTH_RATIO..MAX_HAND_WIDTH_RATIO &&
+            handHeight in MIN_HAND_HEIGHT_RATIO..MAX_HAND_HEIGHT_RATIO
+        val withinCenterZone = centerX in MIN_CENTER_X..MAX_CENTER_X &&
+            centerY in MIN_CENTER_Y..MAX_CENTER_Y
+
+        if (!withinDistanceBand || !withinCenterZone) {
+            fistGestureLatched = false
+            openPalmGestureLatched = false
+            candidateGesture = 0
+            candidateSinceMs = 0L
             return
         }
 
@@ -216,12 +241,31 @@ class BackgroundKeepAliveService : LifecycleService() {
         }
         val isFist = curledCount >= 3
         val isOpenPalm = openCount >= 3
+        val detectedGesture = when {
+            isFist -> 1
+            isOpenPalm -> 2
+            else -> 0
+        }
 
         if (!isFist) fistGestureLatched = false
         if (!isOpenPalm) openPalmGestureLatched = false
 
         val now = SystemClock.elapsedRealtime()
-        if (isFist && !fistGestureLatched && now - lastScreenshotRequestAt >= SCREENSHOT_COOLDOWN_MS) {
+        if (detectedGesture == 0) {
+            candidateGesture = 0
+            candidateSinceMs = 0L
+            return
+        }
+        if (candidateGesture != detectedGesture) {
+            candidateGesture = detectedGesture
+            candidateSinceMs = now
+            return
+        }
+        if (now - candidateSinceMs < GESTURE_HOLD_MS) return
+
+        if (detectedGesture == 1 && !fistGestureLatched &&
+            now - lastScreenshotRequestAt >= SCREENSHOT_COOLDOWN_MS
+        ) {
             fistGestureLatched = true
             lastScreenshotRequestAt = now
             if (AirBridgeAccessibilityService.requestSystemScreenshot()) {
@@ -233,7 +277,9 @@ class BackgroundKeepAliveService : LifecycleService() {
             }
         }
 
-        if (isOpenPalm && !openPalmGestureLatched && now - lastTransferRequestAt >= TRANSFER_COOLDOWN_MS) {
+        if (detectedGesture == 2 && !openPalmGestureLatched &&
+            now - lastTransferRequestAt >= TRANSFER_COOLDOWN_MS
+        ) {
             openPalmGestureLatched = true
             lastTransferRequestAt = now
             updateNotification("Open palm detected · Looking for AirBridge device")
@@ -432,5 +478,14 @@ class BackgroundKeepAliveService : LifecycleService() {
         private const val HAND_LANDMARKER_MODEL = "hand_landmarker.task"
         private const val SCREENSHOT_COOLDOWN_MS = 1800L
         private const val TRANSFER_COOLDOWN_MS = 2500L
+        private const val GESTURE_HOLD_MS = 650L
+        private const val MIN_HAND_WIDTH_RATIO = 0.18f
+        private const val MAX_HAND_WIDTH_RATIO = 0.48f
+        private const val MIN_HAND_HEIGHT_RATIO = 0.20f
+        private const val MAX_HAND_HEIGHT_RATIO = 0.68f
+        private const val MIN_CENTER_X = 0.20f
+        private const val MAX_CENTER_X = 0.80f
+        private const val MIN_CENTER_Y = 0.15f
+        private const val MAX_CENTER_Y = 0.85f
     }
 }
