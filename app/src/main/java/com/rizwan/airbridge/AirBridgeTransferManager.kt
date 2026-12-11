@@ -41,6 +41,7 @@ object AirBridgeTransferManager {
     @Volatile private var latestScreenshot: File? = null
     @Volatile private var localEndpointName = "AirBridge"
     @Volatile private var pendingRequestUntil = 0L
+    @Volatile private var selectionWindowUntil = 0L
     @Volatile private var ownCaptureTimestamp = 0L
     @Volatile private var remoteCaptureTimestamp = 0L
     @Volatile private var remoteLatestEndpointId: String? = null
@@ -129,7 +130,9 @@ object AirBridgeTransferManager {
         // Ask connected peers which one currently owns the newest captured image.
         // The short collection window avoids requesting stale screenshots from devices
         // that have not yet announced a more recent capture.
-        pendingRequestUntil = SystemClock.elapsedRealtime() + REQUEST_WINDOW_MS
+        val now = SystemClock.elapsedRealtime()
+        pendingRequestUntil = now + REQUEST_WINDOW_MS
+        selectionWindowUntil = now + HELLO_DELAY_MS
         endpoints.forEach { sendBytesTo(it, "HELLO") }
         mainHandler.postDelayed({
             val target = remoteLatestEndpointId
@@ -164,7 +167,8 @@ object AirBridgeTransferManager {
         if (timestamp <= remoteCaptureTimestamp) return
         remoteCaptureTimestamp = timestamp
         remoteLatestEndpointId = endpointId
-        if (SystemClock.elapsedRealtime() <= pendingRequestUntil) {
+        val now = SystemClock.elapsedRealtime()
+        if (now > selectionWindowUntil && now <= pendingRequestUntil) {
             pendingRequestUntil = 0L
             sendBytesTo(endpointId, REQUEST_LATEST)
         }
