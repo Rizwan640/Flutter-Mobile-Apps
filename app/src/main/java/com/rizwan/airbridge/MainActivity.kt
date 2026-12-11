@@ -34,6 +34,13 @@ class MainActivity : ComponentActivity() {
 
     private val photoPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            requestNearbyPermissionsAndStartService()
+        }
+
+    private val nearbyPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            // Gesture capture remains available even if nearby transfer permissions
+            // are declined; the service reports that nearby access is unavailable.
             startAirBridgeService()
         }
 
@@ -66,10 +73,31 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
         if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
-            startAirBridgeService()
+            requestNearbyPermissionsAndStartService()
         } else {
             photoPermissionLauncher.launch(permission)
         }
+    }
+
+    private fun requestNearbyPermissionsAndStartService() {
+        val required = mutableListOf<String>()
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            required += Manifest.permission.BLUETOOTH_SCAN
+            required += Manifest.permission.BLUETOOTH_CONNECT
+            required += Manifest.permission.BLUETOOTH_ADVERTISE
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            required += Manifest.permission.NEARBY_WIFI_DEVICES
+        } else if (android.os.Build.VERSION.SDK_INT >= 29) {
+            required += Manifest.permission.ACCESS_FINE_LOCATION
+        } else {
+            required += Manifest.permission.ACCESS_COARSE_LOCATION
+        }
+        val missing = required.distinct().filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) startAirBridgeService()
+        else nearbyPermissionLauncher.launch(missing.toTypedArray())
     }
 
     private fun startAirBridgeService() {
@@ -101,7 +129,7 @@ private fun ScreenshotGestureSetup(onOpenAccessibilitySettings: () -> Unit) {
             )
             Spacer(Modifier.height(16.dp))
             Text(
-                text = "Close your fist to capture a screenshot. Open your palm on another AirBridge device on the same Wi-Fi to receive it.",
+                text = "Close your fist to capture a screenshot. Open your palm on another nearby AirBridge device to receive it. No shared Wi-Fi, hotspot, or internet is required.",
                 color = Color.LightGray,
                 style = MaterialTheme.typography.bodyLarge
             )
@@ -111,7 +139,7 @@ private fun ScreenshotGestureSetup(onOpenAccessibilitySettings: () -> Unit) {
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                text = "Enable AirBridge Screenshot Gesture in Accessibility settings. Camera and photo access are required for screenshot capture and transfer.",
+                text = "Enable AirBridge Screenshot Gesture in Accessibility settings. Camera, photo, Bluetooth, and nearby-device permissions are required for gesture capture and nearby transfers. Keep Bluetooth and Wi-Fi turned on; no Wi-Fi network or hotspot is required.",
                 color = Color.Gray,
                 style = MaterialTheme.typography.bodySmall
             )
