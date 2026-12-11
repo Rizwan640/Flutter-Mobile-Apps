@@ -63,6 +63,9 @@ class BackgroundKeepAliveService : LifecycleService() {
         AirBridgeTransferManager.onReceiveComplete = { receivedUri ->
             Handler(Looper.getMainLooper()).post { announceScreenshotReceived(receivedUri) }
         }
+        AirBridgeTransferManager.onStatusChanged = { message ->
+            Handler(Looper.getMainLooper()).post { updateNotification(message) }
+        }
         AirBridgeTransferManager.start(applicationContext)
         registerScreenshotObserver()
         startHandTracking()
@@ -287,7 +290,7 @@ class BackgroundKeepAliveService : LifecycleService() {
             openPalmGestureLatched = true
             lastTransferRequestAt = now
             updateNotification("Open palm confirmed · Looking for AirBridge device")
-            AirBridgeTransferManager.requestLatestFromPeer()
+            AirBridgeTransferManager.requestLatestFromPeers()
         }
     }
 
@@ -571,6 +574,7 @@ class BackgroundKeepAliveService : LifecycleService() {
         handLandmarker?.close()
         handLandmarker = null
         AirBridgeTransferManager.onReceiveComplete = null
+        AirBridgeTransferManager.onStatusChanged = null
         receivedTts?.stop()
         receivedTts?.shutdown()
         receivedTts = null
