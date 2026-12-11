@@ -2,241 +2,247 @@ package com.rizwan.airbridge
 
 import android.content.ContentValues
 import android.content.Context
-import android.net.nsd.NsdManager
-import android.net.nsd.NsdServiceInfo
+import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.MediaStore
-import java.io.BufferedInputStream
-import java.io.ByteArrayOutputStream
+import com.google.android.gms.nearby.Nearby
+import com.google.android.gms.nearby.connection.ConnectionInfo
+import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
+import com.google.android.gms.nearby.connection.ConnectionResolution
+import com.google.android.gms.nearby.connection.ConnectionsClient
+import com.google.android.gms.nearby.connection.DiscoveredEndpointInfo
+import com.google.android.gms.nearby.connection.EndpointDiscoveryCallback
+import com.google.android.gms.nearby.connection.Payload
+import com.google.android.gms.nearby.connection.PayloadCallback
+import com.google.android.gms.nearby.connection.PayloadTransferUpdate
+import com.google.android.gms.nearby.connection.AdvertisingOptions
+import com.google.android.gms.nearby.connection.DiscoveryOptions
+import com.google.android.gms.nearby.connection.Strategy
 import java.io.File
 import java.io.FileInputStream
-import java.io.OutputStream
-import java.net.ServerSocket
-import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 
 /**
- * Local-network transfer. Devices discover each other with Android NSD (mDNS);
- * no account, cloud, or manual pairing is used.
+ * Offline multi-device transport using Google Nearby Connections.
+ * Every AirBridge device advertises and discovers with P2P_CLUSTER, allowing
+ * many-to-many connections without a shared router, internet, or hotspot.
  */
 object AirBridgeTransferManager {
-    private const val SERVICE_TYPE = "_airbridge._tcp."
-    private const val PORT = 43871
-    private val io = Executors.newCachedThreadPool()
-    private val peers = ConcurrentHashMap<String, Peer>()
-    @Volatile private var context: Context? = null
-    @Volatile private var latestScreenshot: File? = null
-    @Volatile private var nsd: NsdManager? = null
-    @Volatile private var registration: NsdManager.RegistrationListener? = null
-    @Volatile private var discovery: NsdManager.DiscoveryListener? = null
-    @Volatile private var serverStarted = false
-    @Volatile private var ownServiceName = ""
-    @Volatile var onReceiveComplete: ((android.net.Uri) -> Unit)? = null
+    private const val SERVICE_ID = "com.rizwan.airbridge"
+    private const val REQUEST_LATEST = "AIRBRIDGE_REQUEST_LATEST_V1"
+    private const val REQUEST_WINDOW_MS = 10_000L
 
-    private data class Peer(val host: String, val port: Int, val name: String)
+    @Volatile private var appContext: Context? = null
+    @Volatile private var client: ConnectionsClient? = null
+    @Volatile private var latestScreenshot: File? = null
+    @Volatile private var localEndpointName = "AirBridge"
+    @Volatile private var pendingRequestUntil = 0L
+    @Volatile private var started = false
+
+    private val connectedEndpoints = ConcurrentHashMap<String, String>()
+    private val incomingFiles = ConcurrentHashMap<Long, Payload>()
+
+    @Volatile var onReceiveComplete: ((Uri) -> Unit)? = null
+    @Volatile var onStatusChanged: ((String) -> Unit)? = null
 
     @Synchronized
-    fun start(ctx: Context) {
-        if (context != null) return
-        context = ctx.applicationContext
-        startServer()
-        startDiscoveryAndAdvertise()
+    fun start(context: Context) {
+        if (started) return
+        val app = context.applicationContext
+        appContext = app
+        val suffix = android.provider.Settings.Secure.getString(
+            app.contentResolver,
+            android.provider.Settings.Secure.ANDROID_ID
+        )?.takeLast(6) ?: "device"
+        localEndpointName = "AirBridge-${Build.MODEL.replace(Regex("[^A-Za-z0-9_-]"), "")}-$suffix"
+        val connections = Nearby.getConnectionsClient(app)
+        client = connections
+
+        try {
+            connections.startAdvertising(
+                localEndpointName,
+                SERVICE_ID,
+                connectionLifecycleCallback,
+                AdvertisingOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
+            ).addOnFailureListener { error ->
+                notifyStatus("Nearby advertising unavailable: ${error.localizedMessage ?: "check permissions and radios"}")
+            }
+
+            connections.startDiscovery(
+                SERVICE_ID,
+                endpointDiscoveryCallback,
+                DiscoveryOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
+            ).addOnFailureListener { error ->
+                notifyStatus("Nearby discovery unavailable: ${error.localizedMessage ?: "check permissions and radios"}")
+            }
+            started = true
+            notifyStatus("Searching for nearby AirBridge devices")
+        } catch (error: SecurityException) {
+            notifyStatus("Allow nearby-device permissions to connect AirBridge devices")
+        } catch (error: Exception) {
+            notifyStatus("Nearby connection unavailable: ${error.localizedMessage ?: "check Bluetooth and Wi-Fi"}")
+        }
     }
 
+    /**
+     * Keep an immutable snapshot for this capture. The original screenshot stays
+     * in the user's gallery; old snapshots are not used for later requests.
+     */
+    @Synchronized
     fun setLatestScreenshot(file: File) {
-        if (file.exists() && file.length() > 0L) latestScreenshot = file
+        val app = appContext ?: return
+        if (!file.exists() || file.length() <= 0L) return
+        try {
+            val extension = file.extension.ifBlank { "png" }
+            val snapshot = File(app.cacheDir, "airbridge_snapshot_${System.currentTimeMillis()}.$extension")
+            file.copyTo(snapshot, overwrite = false)
+            latestScreenshot = snapshot
+            notifyStatus("Latest screenshot ready for gesture requests")
+        } catch (_: Exception) {
+            notifyStatus("Could not prepare the latest screenshot")
+        }
     }
 
-    fun requestLatestFromPeer() {
-        val app = context ?: return
-        io.execute {
-            for (discoveryAttempt in 0 until 6) {
-                val discoveredPeers = peers.entries.sortedBy { it.key }
-                if (discoveredPeers.isEmpty()) {
-                    Thread.sleep(700L)
-                    continue
+    /**
+     * One open-palm gesture requests the current latest screenshot from every
+     * connected peer. Each peer is requested independently, so several receivers
+     * can receive the same capture concurrently.
+     */
+    fun requestLatestFromPeers() {
+        val endpoints = connectedEndpoints.keys.toList()
+        if (endpoints.isEmpty()) {
+            pendingRequestUntil = SystemClock.elapsedRealtime() + REQUEST_WINDOW_MS
+            notifyStatus("Searching for AirBridge devices")
+            return
+        }
+        sendRequestTo(endpoints)
+    }
+
+    private fun sendRequestTo(endpointIds: Collection<String>) {
+        val connections = client ?: return
+        val payload = Payload.fromBytes(REQUEST_LATEST.toByteArray(Charsets.UTF_8))
+        endpointIds.forEach { endpointId ->
+            connections.sendPayload(listOf(endpointId), payload)
+                .addOnFailureListener { notifyStatus("Could not request screenshot from a nearby device") }
+        }
+    }
+
+    private fun sendLatestTo(endpointId: String) {
+        val connections = client ?: return
+        // Capture the immutable file reference now. A later fist gesture changes
+        // latestScreenshot but cannot alter a transfer that has already started.
+        val snapshot = latestScreenshot
+        if (snapshot == null || !snapshot.exists() || snapshot.length() <= 0L) {
+            notifyStatus("This device has no screenshot ready to share")
+            return
+        }
+        try {
+            connections.sendPayload(listOf(endpointId), Payload.fromFile(snapshot))
+                .addOnFailureListener { notifyStatus("Screenshot transfer could not start") }
+        } catch (_: Exception) {
+            notifyStatus("Screenshot transfer could not start")
+        }
+    }
+
+    private val endpointDiscoveryCallback = object : EndpointDiscoveryCallback() {
+        override fun onEndpointFound(endpointId: String, info: DiscoveredEndpointInfo) {
+            // Deterministic initiator prevents both peers from requesting the same
+            // connection at once. Both still advertise and discover (mesh topology).
+            if (localEndpointName.compareTo(info.endpointName) < 0) {
+                client?.requestConnection(localEndpointName, endpointId, connectionLifecycleCallback)
+                    ?.addOnFailureListener { /* another peer may already be connecting */ }
+            }
+        }
+
+        override fun onEndpointLost(endpointId: String) = Unit
+    }
+
+    private val connectionLifecycleCallback = object : ConnectionLifecycleCallback() {
+        override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
+            // Silent acceptance is intentional for the requested hands-free flow.
+            // Nearby encrypts the transport; no manual pairing screen is shown.
+            client?.acceptConnection(endpointId, payloadCallback)
+                ?.addOnFailureListener { notifyStatus("Could not accept nearby AirBridge connection") }
+        }
+
+        override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
+            if (result.status.isSuccess) {
+                connectedEndpoints[endpointId] = endpointId
+                notifyStatus("Connected to ${connectedEndpoints.size} nearby AirBridge device(s)")
+                if (SystemClock.elapsedRealtime() <= pendingRequestUntil) {
+                    sendRequestTo(listOf(endpointId))
                 }
-                for ((_, peer) in discoveredPeers) {
-                try {
-                    val socket = Socket()
-                    socket.connect(java.net.InetSocketAddress(peer.host, peer.port), 1800)
-                    socket.soTimeout = 5000
-                    socket.getOutputStream().write(
-                        "GET /latest HTTP/1.1\r\nHost: ${peer.host}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII)
-                    )
-                    val input = BufferedInputStream(socket.getInputStream())
-                    val headerBytes = ByteArrayOutputStream()
-                    var matched = 0
-                    while (headerBytes.size() < 8192) {
-                        val b = input.read()
-                        if (b < 0) break
-                        headerBytes.write(b)
-                        matched = when {
-                            matched == 0 && b == 13 -> 1
-                            matched == 1 && b == 10 -> 2
-                            matched == 2 && b == 13 -> 3
-                            matched == 3 && b == 10 -> 4
-                            b == 13 -> 1
-                            else -> 0
-                        }
-                        if (matched == 4) break
-                    }
-                    val header = headerBytes.toString("US-ASCII")
-                    if (!header.startsWith("HTTP/1.1 200")) {
-                        socket.close()
-                        continue
-                    }
-                    val lengthText = Regex("(?i)Content-Length: (\\d+)").find(header)?.groupValues?.get(1)
-                    val length = lengthText?.toIntOrNull()
-                    if (length == null || length <= 0 || length > 50 * 1024 * 1024) {
-                        socket.close()
-                        continue
-                    }
-                    val contentType = Regex("(?i)Content-Type: ([^\\r\\n]+)").find(header)?.groupValues?.get(1)?.trim() ?: "image/png"
-                    val extension = if (contentType.equals("image/jpeg", true)) "jpg" else "png"
-                    val values = ContentValues().apply {
-                        put(MediaStore.Images.Media.DISPLAY_NAME, "AirBridge_${System.currentTimeMillis()}.$extension")
-                        put(MediaStore.Images.Media.MIME_TYPE, contentType)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AirBridge")
-                            put(MediaStore.Images.Media.IS_PENDING, 1)
-                        }
-                    }
-                    val uri = app.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    if (uri == null) {
-                        socket.close()
-                        continue
-                    }
-                    try {
-                        app.contentResolver.openOutputStream(uri)?.use { output ->
-                            val buffer = ByteArray(8192)
-                            var remaining = length
-                            while (remaining > 0) {
-                                val count = input.read(buffer, 0, minOf(buffer.size, remaining))
-                                if (count < 0) throw java.io.EOFException("Screenshot transfer ended early")
-                                output.write(buffer, 0, count)
-                                remaining -= count
-                            }
-                        } ?: throw IllegalStateException("Cannot create destination image")
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
-                            app.contentResolver.update(uri, done, null, null)
-                        }
-                        socket.close()
-                        onReceiveComplete?.invoke(uri)
-                        return@execute
-                    } catch (error: Exception) {
-                        app.contentResolver.delete(uri, null, null)
-                        socket.close()
-                    }
-                } catch (_: Exception) {
-                    // Try the next discovered AirBridge device.
+            } else {
+                connectedEndpoints.remove(endpointId)
+            }
+        }
+
+        override fun onDisconnected(endpointId: String) {
+            connectedEndpoints.remove(endpointId)
+            notifyStatus("AirBridge device disconnected · ${connectedEndpoints.size} connected")
+        }
+    }
+
+    private val payloadCallback = object : PayloadCallback() {
+        override fun onPayloadReceived(endpointId: String, payload: Payload) {
+            when (payload.type) {
+                Payload.Type.BYTES -> {
+                    val message = payload.asBytes()?.toString(Charsets.UTF_8)
+                    if (message == REQUEST_LATEST) sendLatestTo(endpointId)
                 }
+                Payload.Type.FILE -> incomingFiles[payload.id] = payload
+                else -> Unit
+            }
+        }
+
+        override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {
+            when (update.status) {
+                PayloadTransferUpdate.Status.SUCCESS -> {
+                    val payload = incomingFiles.remove(update.payloadId) ?: return
+                    saveReceivedScreenshot(payload)
                 }
-                Thread.sleep(500L)
+                PayloadTransferUpdate.Status.FAILURE,
+                PayloadTransferUpdate.Status.CANCELED -> incomingFiles.remove(update.payloadId)
+                else -> Unit
             }
         }
     }
 
-    private fun startServer() {
-        if (serverStarted) return
-        serverStarted = true
-        io.execute {
-            try {
-                ServerSocket(PORT).use { server ->
-                    while (!server.isClosed) {
-                        val client = server.accept()
-                        io.execute { serveLatest(client) }
-                    }
-                }
-            } catch (_: Exception) {
-                serverStarted = false
+    private fun saveReceivedScreenshot(payload: Payload) {
+        val app = appContext ?: return
+        val source = try { payload.asFile()?.asJavaFile() } catch (_: Exception) { null } ?: return
+        if (!source.exists() || source.length() <= 0L) return
+
+        val extension = source.extension.lowercase().ifBlank { "jpg" }
+        val mimeType = if (extension == "png") "image/png" else "image/jpeg"
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "AirBridge_${System.currentTimeMillis()}.$extension")
+            put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AirBridge")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
             }
+        }
+
+        val uri = app.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
+        try {
+            app.contentResolver.openOutputStream(uri)?.use { output ->
+                FileInputStream(source).use { input -> input.copyTo(output) }
+            } ?: throw IllegalStateException("Cannot open destination image")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val complete = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                app.contentResolver.update(uri, complete, null, null)
+            }
+            notifyStatus("Screenshot received")
+            onReceiveComplete?.invoke(uri)
+        } catch (_: Exception) {
+            app.contentResolver.delete(uri, null, null)
+            notifyStatus("Screenshot transfer failed")
         }
     }
 
-    private fun serveLatest(client: Socket) {
-        client.use { socket ->
-            try {
-                socket.soTimeout = 3000
-                val input = BufferedInputStream(socket.getInputStream())
-                var line = readAsciiLine(input)
-                while (line.isNotEmpty()) line = readAsciiLine(input)
-                val file = latestScreenshot
-                val output: OutputStream = socket.getOutputStream()
-                if (file == null || !file.exists()) {
-                    output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
-                    output.flush()
-                    return
-                }
-                output.write("HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: ${file.length()}\r\nConnection: close\r\n\r\n".toByteArray())
-                FileInputStream(file).use { source -> source.copyTo(output) }
-                output.flush()
-            } catch (_: Exception) { }
-        }
-    }
-
-    private fun readAsciiLine(input: BufferedInputStream): String {
-        val out = ByteArrayOutputStream()
-        while (out.size() < 4096) {
-            val value = input.read()
-            if (value < 0 || value == 10) break
-            if (value != 13) out.write(value)
-        }
-        return out.toString("US-ASCII")
-    }
-
-    private fun startDiscoveryAndAdvertise() {
-        val app = context ?: return
-        val manager = app.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
-        nsd = manager
-        val deviceSuffix = android.provider.Settings.Secure.getString(
-            app.contentResolver, android.provider.Settings.Secure.ANDROID_ID
-        )?.takeLast(4) ?: "device"
-        ownServiceName = "AirBridge-${Build.MODEL.replace(Regex("[^A-Za-z0-9_-]"), "")}-$deviceSuffix"
-        val info = NsdServiceInfo().apply {
-            serviceName = ownServiceName
-            serviceType = SERVICE_TYPE
-            port = PORT
-        }
-        val registerListener = object : NsdManager.RegistrationListener {
-            override fun onServiceRegistered(serviceInfo: NsdServiceInfo) = Unit
-            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
-            override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) = Unit
-            override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
-        }
-        registration = registerListener
-        try { manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, registerListener) } catch (_: Exception) { }
-
-        val listener = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(serviceType: String) = Unit
-            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (serviceInfo.serviceName.startsWith("AirBridge-") && serviceInfo.serviceName != ownServiceName) {
-                    try {
-                        manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                            override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
-                            override fun onServiceResolved(info: NsdServiceInfo) {
-                                val host = info.host?.hostAddress ?: return
-                                if (!host.contains(":")) {
-                                    val key = "${info.serviceName}@$host"
-                                    peers[key] = Peer(host, info.port, info.serviceName)
-                                }
-                            }
-                        })
-                    } catch (_: Exception) { }
-                }
-            }
-            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                peers.entries.removeAll { it.value.name == serviceInfo.serviceName }
-            }
-            override fun onDiscoveryStopped(serviceType: String) = Unit
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                try { manager.stopServiceDiscovery(this) } catch (_: Exception) { }
-            }
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
-        }
-        discovery = listener
-        try { manager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener) } catch (_: Exception) { }
+    private fun notifyStatus(message: String) {
+        onStatusChanged?.invoke(message)
     }
 }
