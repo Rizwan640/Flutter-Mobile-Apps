@@ -48,6 +48,10 @@ class BackgroundKeepAliveService : LifecycleService() {
     private var openPalmGestureLatched = false
     private var candidateGesture = 0
     private var candidateSinceMs = 0L
+    private var candidateFrameCount = 0
+    private var lastCandidateFrameAt = 0L
+    private var neutralSinceMs = 0L
+    private var neutralFrameCount = 0
     private var lastTransferRequestAt = 0L
     private var pendingScreenshotSinceSeconds = 0L
     private var screenshotObserver: ContentObserver? = null
@@ -105,10 +109,10 @@ class BackgroundKeepAliveService : LifecycleService() {
                 val options = HandLandmarker.HandLandmarkerOptions.builder()
                     .setBaseOptions(baseOptions)
                     .setRunningMode(RunningMode.VIDEO)
-                    .setNumHands(2)
-                    .setMinHandDetectionConfidence(0.5f)
-                    .setMinTrackingConfidence(0.5f)
-                    .setMinHandPresenceConfidence(0.5f)
+                    .setNumHands(1)
+                    .setMinHandDetectionConfidence(0.7f)
+                    .setMinTrackingConfidence(0.7f)
+                    .setMinHandPresenceConfidence(0.7f)
                     .build()
                 handLandmarker = HandLandmarker.createFromOptions(this, options)
                 ContextCompat.getMainExecutor(this).execute { bindCameraAnalysis() }
@@ -201,91 +205,198 @@ class BackgroundKeepAliveService : LifecycleService() {
     }
 
     private fun processFistGesture(result: HandLandmarkerResult) {
-        val hand = result.landmarks().firstOrNull()
-        if (hand == null || hand.size < 21) {
-            fistGestureLatched = false
-            openPalmGestureLatched = false
-            candidateGesture = 0
-            candidateSinceMs = 0L
+        val hands = result.landmarks()
+        // AirBridge commands are accepted only when exactly one complete hand is tracked.
+        // Multiple/partial detections are treated as neutral, never as a command.
+        if (hands.size != 1) {
+            observeNeutralFrame()
             return
         }
 
-        // Approximate 30-50 cm using apparent hand size in the camera frame.
-        // This is a visual proxy, not a precise physical distance measurement.
+        val hand = hands[0]
+        if (hand.size < 21) {
+            observeNeutralFrame()
+            return
+        }
+
+        // Apparent hand size is only a rough distance proxy, not centimetre measurement.
         val xs = hand.map { it.x() }
         val ys = hand.map { it.y() }
         val handWidth = (xs.maxOrNull() ?: 0f) - (xs.minOrNull() ?: 0f)
         val handHeight = (ys.maxOrNull() ?: 0f) - (ys.minOrNull() ?: 0f)
         val centerX = ((xs.minOrNull() ?: 0f) + (xs.maxOrNull() ?: 0f)) / 2f
         val centerY = ((ys.minOrNull() ?: 0f) + (ys.maxOrNull() ?: 0f)) / 2f
-        // Reject only very small/distant hands. Nearby and moderately distant hands are accepted.
-        // A single RGB camera cannot measure centimetres reliably, so this is an apparent-size threshold.
         val apparentHandSize = kotlin.math.sqrt(handWidth * handWidth + handHeight * handHeight)
         val handIsNotTooFar = apparentHandSize >= MIN_APPARENT_HAND_SIZE
         val withinCameraView = centerX in MIN_CENTER_X..MAX_CENTER_X &&
             centerY in MIN_CENTER_Y..MAX_CENTER_Y
 
         if (!handIsNotTooFar || !withinCameraView) {
-            fistGestureLatched = false
-            openPalmGestureLatched = false
-            candidateGesture = 0
-            candidateSinceMs = 0L
+            observeNeutralFrame()
             return
         }
 
-        val wrist = hand[0]
-        val fingerPairs = listOf(8 to 6, 12 to 10, 16 to 14, 20 to 18)
-        val curledCount = fingerPairs.count { (tip, pip) ->
-            distance(hand[tip], wrist) < distance(hand[pip], wrist) * 0.95f
-        }
-        val openCount = fingerPairs.count { (tip, pip) ->
-            distance(hand[tip], wrist) > distance(hand[pip], wrist) * 1.12f
-        }
-        val isFist = curledCount >= 3
-        val isOpenPalm = openCount >= 3
-        val detectedGesture = when {
-            isFist -> 1
-            isOpenPalm -> 2
-            else -> 0
-        }
-
-        if (!isFist) fistGestureLatched = false
-        if (!isOpenPalm) openPalmGestureLatched = false
-
+        val detectedGesture = classifyStrictGesture(hand)
         val now = SystemClock.elapsedRealtime()
+
         if (detectedGesture == 0) {
-            candidateGesture = 0
-            candidateSinceMs = 0L
+            resetGestureCandidate()
+            observeNeutralFrame(now)
             return
         }
-        if (candidateGesture != detectedGesture) {
+
+        // A non-neutral gesture interrupts the neutral release period.
+        neutralSinceMs = 0L
+        neutralFrameCount = 0
+
+        // Require an uninterrupted, same-gesture sequence. A dropped/unstable frame
+        // restarts the hold timer instead of allowing broken gestures to accumulate.
+        if (candidateGesture != detectedGesture ||
+            (lastCandidateFrameAt != 0L && now - lastCandidateFrameAt > MAX_FRAME_GAP_MS)
+        ) {
             candidateGesture = detectedGesture
             candidateSinceMs = now
+            candidateFrameCount = 1
+            lastCandidateFrameAt = now
             return
         }
-        if (now - candidateSinceMs < GESTURE_HOLD_MS) return
 
-        if (detectedGesture == 1 && !fistGestureLatched &&
+        candidateFrameCount++
+        lastCandidateFrameAt = now
+        if (now - candidateSinceMs < GESTURE_HOLD_MS ||
+            candidateFrameCount < MIN_GESTURE_STABLE_FRAMES
+        ) return
+
+        if (detectedGesture == GESTURE_FIST && !fistGestureLatched &&
             now - lastScreenshotRequestAt >= SCREENSHOT_COOLDOWN_MS
         ) {
             fistGestureLatched = true
             lastScreenshotRequestAt = now
             if (AirBridgeAccessibilityService.requestSystemScreenshot()) {
                 pendingScreenshotSinceSeconds = System.currentTimeMillis() / 1000L
-                updateNotification("Fist detected · Capturing screenshot")
+                updateNotification("Fist confirmed · Capturing screenshot")
                 Handler(Looper.getMainLooper()).postDelayed({ findNewScreenshot(0) }, 700L)
             } else {
-                updateNotification("Fist detected · Enable AirBridge Accessibility")
+                updateNotification("Fist confirmed · Enable AirBridge Accessibility")
             }
         }
 
-        if (detectedGesture == 2 && !openPalmGestureLatched &&
+        if (detectedGesture == GESTURE_OPEN_PALM && !openPalmGestureLatched &&
             now - lastTransferRequestAt >= TRANSFER_COOLDOWN_MS
         ) {
             openPalmGestureLatched = true
             lastTransferRequestAt = now
-            updateNotification("Open palm detected · Looking for AirBridge device")
+            updateNotification("Open palm confirmed · Looking for AirBridge device")
             AirBridgeTransferManager.requestLatestFromPeer()
+        }
+    }
+
+    /**
+     * Strict classifier:
+     * - all four non-thumb fingers must be clearly curled or clearly straight;
+     * - thumb position must agree with the gesture;
+     * - ambiguous/half gestures return NEUTRAL.
+     * Angles are measured in the camera plane, so unusual hand rotations may be rejected
+     * rather than accidentally triggering a screenshot or transfer.
+     */
+    private fun classifyStrictGesture(
+        hand: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>
+    ): Int {
+        val wrist = hand[0]
+        val fingerJoints = listOf(
+            intArrayOf(5, 6, 7, 8),
+            intArrayOf(9, 10, 11, 12),
+            intArrayOf(13, 14, 15, 16),
+            intArrayOf(17, 18, 19, 20)
+        )
+        val fingerAngles = fingerJoints.map { joints ->
+            angleAt(hand[joints[0]], hand[joints[1]], hand[joints[2]])
+        }
+        val fingersClearlyCurled = fingerJoints.indices.all { index ->
+            fingerAngles[index] <= FIST_MAX_FINGER_ANGLE &&
+                distance2d(hand[fingerJoints[index][3]], wrist) <
+                distance2d(hand[fingerJoints[index][1]], wrist) * FIST_TIP_PIP_RATIO
+        }
+        val fingersClearlyStraight = fingerJoints.indices.all { index ->
+            fingerAngles[index] >= OPEN_MIN_FINGER_ANGLE &&
+                distance2d(hand[fingerJoints[index][3]], wrist) >
+                distance2d(hand[fingerJoints[index][1]], wrist) * OPEN_TIP_PIP_RATIO
+        }
+
+        val palmWidth = distance2d(hand[5], hand[17]).coerceAtLeast(0.001f)
+        val thumbTipToIndexBase = distance2d(hand[4], hand[5])
+        val thumbAngle = angleAt(hand[2], hand[3], hand[4])
+        val palmCenterX = (hand[0].x() + hand[5].x() + hand[9].x() +
+            hand[13].x() + hand[17].x()) / 5f
+        val palmCenterY = (hand[0].y() + hand[5].y() + hand[9].y() +
+            hand[13].y() + hand[17].y()) / 5f
+        val thumbToPalmCenter = kotlin.math.sqrt(
+            (hand[4].x() - palmCenterX) * (hand[4].x() - palmCenterX) +
+                (hand[4].y() - palmCenterY) * (hand[4].y() - palmCenterY)
+        )
+
+        val strictFist = fingersClearlyCurled &&
+            thumbAngle <= FIST_MAX_THUMB_ANGLE &&
+            thumbTipToIndexBase <= palmWidth * FIST_THUMB_SPREAD_RATIO &&
+            thumbToPalmCenter <= palmWidth * FIST_THUMB_CENTER_RATIO
+
+        val strictOpenPalm = fingersClearlyStraight &&
+            thumbAngle >= OPEN_MIN_THUMB_ANGLE &&
+            thumbTipToIndexBase >= palmWidth * OPEN_THUMB_SPREAD_RATIO
+
+        return when {
+            strictFist -> GESTURE_FIST
+            strictOpenPalm -> GESTURE_OPEN_PALM
+            else -> GESTURE_NEUTRAL
+        }
+    }
+
+    private fun angleAt(
+        first: com.google.mediapipe.tasks.components.containers.NormalizedLandmark,
+        joint: com.google.mediapipe.tasks.components.containers.NormalizedLandmark,
+        third: com.google.mediapipe.tasks.components.containers.NormalizedLandmark
+    ): Float {
+        val ax = first.x() - joint.x()
+        val ay = first.y() - joint.y()
+        val bx = third.x() - joint.x()
+        val by = third.y() - joint.y()
+        val aLength = kotlin.math.sqrt(ax * ax + ay * ay).coerceAtLeast(0.0001f)
+        val bLength = kotlin.math.sqrt(bx * bx + by * by).coerceAtLeast(0.0001f)
+        val cosine = ((ax * bx + ay * by) / (aLength * bLength)).coerceIn(-1f, 1f)
+        return Math.toDegrees(kotlin.math.acos(cosine).toDouble()).toFloat()
+    }
+
+    private fun distance2d(
+        first: com.google.mediapipe.tasks.components.containers.NormalizedLandmark,
+        second: com.google.mediapipe.tasks.components.containers.NormalizedLandmark
+    ): Float {
+        val dx = first.x() - second.x()
+        val dy = first.y() - second.y()
+        return kotlin.math.sqrt(dx * dx + dy * dy)
+    }
+
+    private fun resetGestureCandidate() {
+        candidateGesture = GESTURE_NEUTRAL
+        candidateSinceMs = 0L
+        candidateFrameCount = 0
+        lastCandidateFrameAt = 0L
+    }
+
+    private fun observeNeutralFrame(now: Long = SystemClock.elapsedRealtime()) {
+        resetGestureCandidate()
+        if (neutralSinceMs == 0L) {
+            neutralSinceMs = now
+            neutralFrameCount = 1
+        } else {
+            neutralFrameCount++
+        }
+
+        // Latches are released only after a deliberate neutral/openly relaxed interval.
+        if (now - neutralSinceMs >= NEUTRAL_RELEASE_MS &&
+            neutralFrameCount >= MIN_NEUTRAL_FRAMES
+        ) {
+            fistGestureLatched = false
+            openPalmGestureLatched = false
         }
     }
 
@@ -480,7 +591,23 @@ class BackgroundKeepAliveService : LifecycleService() {
         private const val HAND_LANDMARKER_MODEL = "hand_landmarker.task"
         private const val SCREENSHOT_COOLDOWN_MS = 1800L
         private const val TRANSFER_COOLDOWN_MS = 2500L
-        private const val GESTURE_HOLD_MS = 650L
+        private const val GESTURE_FIST = 1
+        private const val GESTURE_OPEN_PALM = 2
+        private const val GESTURE_NEUTRAL = 0
+        private const val GESTURE_HOLD_MS = 950L
+        private const val MIN_GESTURE_STABLE_FRAMES = 10
+        private const val MAX_FRAME_GAP_MS = 350L
+        private const val NEUTRAL_RELEASE_MS = 500L
+        private const val MIN_NEUTRAL_FRAMES = 5
+        private const val FIST_MAX_FINGER_ANGLE = 125f
+        private const val OPEN_MIN_FINGER_ANGLE = 150f
+        private const val FIST_MAX_THUMB_ANGLE = 150f
+        private const val OPEN_MIN_THUMB_ANGLE = 145f
+        private const val FIST_TIP_PIP_RATIO = 1.08f
+        private const val OPEN_TIP_PIP_RATIO = 1.12f
+        private const val FIST_THUMB_SPREAD_RATIO = 0.90f
+        private const val FIST_THUMB_CENTER_RATIO = 0.95f
+        private const val OPEN_THUMB_SPREAD_RATIO = 0.35f
         private const val MIN_APPARENT_HAND_SIZE = 0.13f
         private const val MIN_CENTER_X = 0.05f
         private const val MAX_CENTER_X = 0.95f
