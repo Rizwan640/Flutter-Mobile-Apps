@@ -218,12 +218,14 @@ class BackgroundKeepAliveService : LifecycleService() {
         val handHeight = (ys.maxOrNull() ?: 0f) - (ys.minOrNull() ?: 0f)
         val centerX = ((xs.minOrNull() ?: 0f) + (xs.maxOrNull() ?: 0f)) / 2f
         val centerY = ((ys.minOrNull() ?: 0f) + (ys.maxOrNull() ?: 0f)) / 2f
-        val withinDistanceBand = handWidth in MIN_HAND_WIDTH_RATIO..MAX_HAND_WIDTH_RATIO &&
-            handHeight in MIN_HAND_HEIGHT_RATIO..MAX_HAND_HEIGHT_RATIO
-        val withinCenterZone = centerX in MIN_CENTER_X..MAX_CENTER_X &&
+        // Reject only very small/distant hands. Nearby and moderately distant hands are accepted.
+        // A single RGB camera cannot measure centimetres reliably, so this is an apparent-size threshold.
+        val apparentHandSize = kotlin.math.sqrt(handWidth * handWidth + handHeight * handHeight)
+        val handIsNotTooFar = apparentHandSize >= MIN_APPARENT_HAND_SIZE
+        val withinCameraView = centerX in MIN_CENTER_X..MAX_CENTER_X &&
             centerY in MIN_CENTER_Y..MAX_CENTER_Y
 
-        if (!withinDistanceBand || !withinCenterZone) {
+        if (!handIsNotTooFar || !withinCameraView) {
             fistGestureLatched = false
             openPalmGestureLatched = false
             candidateGesture = 0
@@ -479,13 +481,10 @@ class BackgroundKeepAliveService : LifecycleService() {
         private const val SCREENSHOT_COOLDOWN_MS = 1800L
         private const val TRANSFER_COOLDOWN_MS = 2500L
         private const val GESTURE_HOLD_MS = 650L
-        private const val MIN_HAND_WIDTH_RATIO = 0.18f
-        private const val MAX_HAND_WIDTH_RATIO = 0.48f
-        private const val MIN_HAND_HEIGHT_RATIO = 0.20f
-        private const val MAX_HAND_HEIGHT_RATIO = 0.68f
-        private const val MIN_CENTER_X = 0.20f
-        private const val MAX_CENTER_X = 0.80f
-        private const val MIN_CENTER_Y = 0.15f
-        private const val MAX_CENTER_Y = 0.85f
+        private const val MIN_APPARENT_HAND_SIZE = 0.13f
+        private const val MIN_CENTER_X = 0.05f
+        private const val MAX_CENTER_X = 0.95f
+        private const val MIN_CENTER_Y = 0.05f
+        private const val MAX_CENTER_Y = 0.95f
     }
 }
