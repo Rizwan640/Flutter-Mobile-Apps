@@ -22,7 +22,6 @@ import com.google.android.gms.nearby.connection.AdvertisingOptions
 import com.google.android.gms.nearby.connection.DiscoveryOptions
 import com.google.android.gms.nearby.connection.Strategy
 import java.io.File
-import java.io.FileInputStream
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -115,9 +114,8 @@ object AirBridgeTransferManager {
     }
 
     /**
-     * One open-palm gesture requests the current latest screenshot from every
-     * connected peer. Each peer is requested independently, so several receivers
-     * can receive the same capture concurrently.
+     * One open-palm gesture asks connected peers to announce their latest capture.
+     * The newest announcing sender is selected; each receiver requests it independently.
      */
     fun requestLatestFromPeers() {
         val endpoints = connectedEndpoints.keys.toList()
@@ -228,6 +226,10 @@ object AirBridgeTransferManager {
 
         override fun onDisconnected(endpointId: String) {
             connectedEndpoints.remove(endpointId)
+            if (remoteLatestEndpointId == endpointId) {
+                remoteLatestEndpointId = null
+                remoteCaptureTimestamp = 0L
+            }
             notifyStatus("AirBridge device disconnected · ${connectedEndpoints.size} connected")
         }
     }
