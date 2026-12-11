@@ -32,6 +32,7 @@ object AirBridgeTransferManager {
     @Volatile private var discovery: NsdManager.DiscoveryListener? = null
     @Volatile private var serverStarted = false
     @Volatile private var ownServiceName = ""
+    @Volatile var onReceiveComplete: ((android.net.Uri) -> Unit)? = null
 
     private data class Peer(val host: String, val port: Int, val name: String)
 
@@ -123,6 +124,7 @@ object AirBridgeTransferManager {
                             app.contentResolver.update(uri, done, null, null)
                         }
                         socket.close()
+                        onReceiveComplete?.invoke(uri)
                         return@execute
                     } catch (error: Exception) {
                         app.contentResolver.delete(uri, null, null)
