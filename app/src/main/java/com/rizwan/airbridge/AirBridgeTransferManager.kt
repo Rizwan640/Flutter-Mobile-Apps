@@ -184,7 +184,10 @@ object AirBridgeTransferManager {
             return
         }
         try {
-            connections.sendPayload(listOf(endpointId), Payload.fromFile(snapshot))
+            val payload = Payload.fromFile(snapshot)
+            payload.setFileName(snapshot.name)
+            payload.setSensitive(true)
+            connections.sendPayload(listOf(endpointId), payload)
                 .addOnFailureListener { notifyStatus("Screenshot transfer could not start") }
         } catch (_: Exception) {
             notifyStatus("Screenshot transfer could not start")
@@ -263,10 +266,10 @@ object AirBridgeTransferManager {
 
     private fun saveReceivedScreenshot(payload: Payload) {
         val app = appContext ?: return
-        val source = try { payload.asFile()?.asJavaFile() } catch (_: Exception) { null } ?: return
-        if (!source.exists() || source.length() <= 0L) return
-
-        val extension = source.extension.lowercase().ifBlank { "jpg" }
+        val sourceUri = try { payload.asFile()?.asUri() } catch (_: Exception) { null } ?: return
+        val extension = try {
+            payload.asFile()?.asJavaFile()?.extension?.lowercase().orEmpty()
+        } catch (_: Exception) { "" }.ifBlank { "jpg" }
         val mimeType = if (extension == "png") "image/png" else "image/jpeg"
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, "AirBridge_${System.currentTimeMillis()}.$extension")
@@ -279,9 +282,10 @@ object AirBridgeTransferManager {
 
         val uri = app.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
         try {
-            app.contentResolver.openOutputStream(uri)?.use { output ->
-                FileInputStream(source).use { input -> input.copyTo(output) }
-            } ?: throw IllegalStateException("Cannot open destination image")
+            app.contentResolver.openInputStream(sourceUri)?.use { input ->
+                app.contentResolver.openOutputStream(uri)?.use { output -> input.copyTo(output) }
+                    ?: throw IllegalStateException("Cannot open destination image")
+            } ?: throw IllegalStateException("Cannot open incoming screenshot")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val complete = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
                 app.contentResolver.update(uri, complete, null, null)
@@ -291,6 +295,9 @@ object AirBridgeTransferManager {
         } catch (_: Exception) {
             app.contentResolver.delete(uri, null, null)
             notifyStatus("Screenshot transfer failed")
+        } finally {
+            try { app.contentResolver.delete(sourceUri, null, null) } catch (_: Exception) { }
+            try { payload.close() } catch (_: Exception) { }
         }
     }
 
