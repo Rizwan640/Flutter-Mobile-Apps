@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import com.google.android.gms.nearby.Nearby
@@ -32,13 +34,18 @@ object AirBridgeTransferManager {
     private const val SERVICE_ID = "com.rizwan.airbridge"
     private const val REQUEST_LATEST = "AIRBRIDGE_REQUEST_LATEST_V1"
     private const val REQUEST_WINDOW_MS = 10_000L
+    private const val HELLO_DELAY_MS = 450L
 
     @Volatile private var appContext: Context? = null
     @Volatile private var client: ConnectionsClient? = null
     @Volatile private var latestScreenshot: File? = null
     @Volatile private var localEndpointName = "AirBridge"
     @Volatile private var pendingRequestUntil = 0L
+    @Volatile private var ownCaptureTimestamp = 0L
+    @Volatile private var remoteCaptureTimestamp = 0L
+    @Volatile private var remoteLatestEndpointId: String? = null
     @Volatile private var started = false
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val connectedEndpoints = ConcurrentHashMap<String, String>()
     private val incomingFiles = ConcurrentHashMap<Long, Payload>()
@@ -98,6 +105,8 @@ object AirBridgeTransferManager {
             val snapshot = File(app.cacheDir, "airbridge_snapshot_${System.currentTimeMillis()}.$extension")
             file.copyTo(snapshot, overwrite = false)
             latestScreenshot = snapshot
+            ownCaptureTimestamp = System.currentTimeMillis()
+            announceLatestToPeers()
             notifyStatus("Latest screenshot ready for gesture requests")
         } catch (_: Exception) {
             notifyStatus("Could not prepare the latest screenshot")
@@ -113,18 +122,51 @@ object AirBridgeTransferManager {
         val endpoints = connectedEndpoints.keys.toList()
         if (endpoints.isEmpty()) {
             pendingRequestUntil = SystemClock.elapsedRealtime() + REQUEST_WINDOW_MS
-            notifyStatus("Searching for AirBridge devices")
+            notifyStatus("Searching for nearby AirBridge devices")
             return
         }
-        sendRequestTo(endpoints)
+
+        // Ask connected peers which one currently owns the newest captured image.
+        // The short collection window avoids requesting stale screenshots from devices
+        // that have not yet announced a more recent capture.
+        pendingRequestUntil = SystemClock.elapsedRealtime() + REQUEST_WINDOW_MS
+        endpoints.forEach { sendBytesTo(it, "HELLO") }
+        mainHandler.postDelayed({
+            val target = remoteLatestEndpointId
+            if (target != null && SystemClock.elapsedRealtime() <= pendingRequestUntil) {
+                pendingRequestUntil = 0L
+                sendBytesTo(target, REQUEST_LATEST)
+            } else if (SystemClock.elapsedRealtime() <= pendingRequestUntil) {
+                notifyStatus("Waiting for a nearby device with a new screenshot")
+            }
+        }, HELLO_DELAY_MS)
     }
 
-    private fun sendRequestTo(endpointIds: Collection<String>) {
-        val connections = client ?: return
-        val payload = Payload.fromBytes(REQUEST_LATEST.toByteArray(Charsets.UTF_8))
-        endpointIds.forEach { endpointId ->
-            connections.sendPayload(listOf(endpointId), payload)
-                .addOnFailureListener { notifyStatus("Could not request screenshot from a nearby device") }
+    private fun sendBytesTo(endpointId: String, message: String) {
+        client?.sendPayload(
+            listOf(endpointId),
+            Payload.fromBytes(message.toByteArray(Charsets.UTF_8))
+        )?.addOnFailureListener {
+            notifyStatus("Could not send a nearby sharing request")
+        }
+    }
+
+    private fun announceLatestToPeers() {
+        connectedEndpoints.keys.forEach { announceLatestToEndpoint(it) }
+    }
+
+    private fun announceLatestToEndpoint(endpointId: String) {
+        val timestamp = ownCaptureTimestamp
+        if (timestamp > 0L) sendBytesTo(endpointId, "READY|$timestamp")
+    }
+
+    private fun rememberRemoteLatest(endpointId: String, timestamp: Long) {
+        if (timestamp <= remoteCaptureTimestamp) return
+        remoteCaptureTimestamp = timestamp
+        remoteLatestEndpointId = endpointId
+        if (SystemClock.elapsedRealtime() <= pendingRequestUntil) {
+            pendingRequestUntil = 0L
+            sendBytesTo(endpointId, REQUEST_LATEST)
         }
     }
 
@@ -170,9 +212,8 @@ object AirBridgeTransferManager {
             if (result.status.isSuccess) {
                 connectedEndpoints[endpointId] = endpointId
                 notifyStatus("Connected to ${connectedEndpoints.size} nearby AirBridge device(s)")
-                if (SystemClock.elapsedRealtime() <= pendingRequestUntil) {
-                    sendRequestTo(listOf(endpointId))
-                }
+                sendBytesTo(endpointId, "HELLO")
+                announceLatestToEndpoint(endpointId)
             } else {
                 connectedEndpoints.remove(endpointId)
             }
@@ -188,8 +229,15 @@ object AirBridgeTransferManager {
         override fun onPayloadReceived(endpointId: String, payload: Payload) {
             when (payload.type) {
                 Payload.Type.BYTES -> {
-                    val message = payload.asBytes()?.toString(Charsets.UTF_8)
-                    if (message == REQUEST_LATEST) sendLatestTo(endpointId)
+                    val message = payload.asBytes()?.toString(Charsets.UTF_8) ?: return
+                    when {
+                        message == REQUEST_LATEST -> sendLatestTo(endpointId)
+                        message == "HELLO" -> announceLatestToEndpoint(endpointId)
+                        message.startsWith("READY|") -> {
+                            val timestamp = message.substringAfter("READY|").toLongOrNull() ?: return
+                            rememberRemoteLatest(endpointId, timestamp)
+                        }
+                    }
                 }
                 Payload.Type.FILE -> incomingFiles[payload.id] = payload
                 else -> Unit
