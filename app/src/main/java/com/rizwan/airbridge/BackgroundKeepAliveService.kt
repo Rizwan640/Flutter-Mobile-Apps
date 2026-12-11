@@ -3,6 +3,7 @@ package com.rizwan.airbridge
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.database.ContentObserver
 import android.net.Uri
@@ -17,6 +18,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
+import android.media.RingtoneManager
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -35,6 +37,7 @@ import java.util.concurrent.Executors
 
 class BackgroundKeepAliveService : LifecycleService() {
     private var textToSpeech: TextToSpeech? = null
+    private var receivedTts: TextToSpeech? = null
     private var announcedThisStart = false
     private var cameraProvider: ProcessCameraProvider? = null
     private var handLandmarker: HandLandmarker? = null
@@ -51,6 +54,9 @@ class BackgroundKeepAliveService : LifecycleService() {
         super.onCreate()
         createNotificationChannel()
         startAsCameraForegroundService()
+        AirBridgeTransferManager.onReceiveComplete = { receivedUri ->
+            Handler(Looper.getMainLooper()).post { announceScreenshotReceived(receivedUri) }
+        }
         AirBridgeTransferManager.start(applicationContext)
         registerScreenshotObserver()
         startHandTracking()
@@ -313,6 +319,35 @@ class BackgroundKeepAliveService : LifecycleService() {
             .notify(NOTIFICATION_ID, buildNotification(message))
     }
 
+    private fun announceScreenshotReceived(uri: Uri) {
+        val mimeType = contentResolver.getType(uri) ?: "image/*"
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeType)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val pendingIntent = PendingIntent.getActivity(this, 4202, viewIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val notification = NotificationCompat.Builder(this, RECEIVED_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_gallery)
+            .setContentTitle("AirBridge · Received")
+            .setContentText("Screenshot received. Tap to open.")
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(pendingIntent)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(RECEIVED_NOTIFICATION_ID, notification)
+        try { startActivity(viewIntent) } catch (_: Exception) { updateNotification("Screenshot received · Tap the Received notification to open") }
+        if (receivedTts == null) {
+            receivedTts = TextToSpeech(applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    receivedTts?.language = Locale.US
+                    receivedTts?.speak("Received", TextToSpeech.QUEUE_FLUSH, null, "airbridge_received")
+                }
+            }
+        } else {
+            receivedTts?.speak("Received", TextToSpeech.QUEUE_FLUSH, null, "airbridge_received")
+        }
+    }
+
     private fun announceRunning() {
         textToSpeech?.shutdown()
         textToSpeech = TextToSpeech(applicationContext) { status ->
@@ -330,6 +365,17 @@ class BackgroundKeepAliveService : LifecycleService() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val receivedChannel = NotificationChannel(
+                RECEIVED_CHANNEL_ID,
+                "Screenshot received",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alerts when an AirBridge screenshot arrives."
+                setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION), null)
+                enableVibration(true)
+            }
+            getSystemService(NotificationManager::class.java).createNotificationChannel(receivedChannel)
+
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "AirBridge background service",
@@ -365,6 +411,10 @@ class BackgroundKeepAliveService : LifecycleService() {
         cameraExecutor = null
         handLandmarker?.close()
         handLandmarker = null
+        AirBridgeTransferManager.onReceiveComplete = null
+        receivedTts?.stop()
+        receivedTts?.shutdown()
+        receivedTts = null
         textToSpeech?.stop()
         textToSpeech?.shutdown()
         textToSpeech = null
@@ -376,6 +426,8 @@ class BackgroundKeepAliveService : LifecycleService() {
     companion object {
         const val EXTRA_ANNOUNCE_START = "announce_background_start"
         private const val CHANNEL_ID = "airbridge_background"
+        private const val RECEIVED_CHANNEL_ID = "airbridge_received"
+        private const val RECEIVED_NOTIFICATION_ID = 4202
         private const val NOTIFICATION_ID = 4101
         private const val HAND_LANDMARKER_MODEL = "hand_landmarker.task"
         private const val SCREENSHOT_COOLDOWN_MS = 1800L
