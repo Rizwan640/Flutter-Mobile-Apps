@@ -12,8 +12,8 @@ android {
         applicationId = "com.rizwan.airbridge"
         minSdk = 28
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6.0"
+        versionCode = 7
+        versionName = "0.7.0"
     }
 
     buildFeatures { compose = true }
@@ -50,5 +50,4 @@ dependencies {
     implementation("androidx.camera:camera-camera2:1.4.2")
     implementation("androidx.camera:camera-lifecycle:1.4.2")
     implementation("com.google.mediapipe:tasks-vision:0.10.35")
-    implementation("com.google.android.gms:play-services-nearby:19.5.1")
 }
