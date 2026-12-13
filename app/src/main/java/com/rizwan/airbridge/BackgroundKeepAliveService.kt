@@ -271,8 +271,20 @@ class BackgroundKeepAliveService : LifecycleService() {
 
         candidateFrameCount++
         lastCandidateFrameAt = now
-        if (now - candidateSinceMs < GESTURE_HOLD_MS ||
-            candidateFrameCount < MIN_GESTURE_STABLE_FRAMES
+
+        // Receiving should react quickly; keep the original stricter timing for fist capture.
+        val requiredHoldMs = if (detectedGesture == GESTURE_OPEN_PALM) {
+            OPEN_PALM_HOLD_MS
+        } else {
+            GESTURE_HOLD_MS
+        }
+        val requiredStableFrames = if (detectedGesture == GESTURE_OPEN_PALM) {
+            OPEN_PALM_MIN_STABLE_FRAMES
+        } else {
+            MIN_GESTURE_STABLE_FRAMES
+        }
+        if (now - candidateSinceMs < requiredHoldMs ||
+            candidateFrameCount < requiredStableFrames
         ) return
 
         if (detectedGesture == GESTURE_FIST && !fistGestureLatched &&
@@ -704,6 +716,8 @@ class BackgroundKeepAliveService : LifecycleService() {
         private const val GESTURE_NEUTRAL = 0
         private const val GESTURE_HOLD_MS = 950L
         private const val MIN_GESTURE_STABLE_FRAMES = 10
+        private const val OPEN_PALM_HOLD_MS = 280L
+        private const val OPEN_PALM_MIN_STABLE_FRAMES = 4
         private const val MAX_FRAME_GAP_MS = 350L
         private const val NEUTRAL_RELEASE_MS = 500L
         private const val MIN_NEUTRAL_FRAMES = 5
