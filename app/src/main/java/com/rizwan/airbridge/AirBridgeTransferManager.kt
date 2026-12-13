@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.os.SystemClock
 import android.provider.MediaStore
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -28,6 +29,9 @@ object AirBridgeTransferManager {
     @Volatile private var context: Context? = null
     @Volatile private var latestMediaFile: File? = null
     @Volatile private var latestMediaMimeType: String = "image/jpeg"
+    @Volatile private var mediaReadyAtElapsedMs: Long = 0L
+    @Volatile private var mediaReadyGeneration: Long = 0L
+    private const val ACCEPTANCE_WINDOW_MS = 50_000L
     @Volatile private var nsd: NsdManager? = null
     @Volatile private var registration: NsdManager.RegistrationListener? = null
     @Volatile private var discovery: NsdManager.DiscoveryListener? = null
@@ -49,13 +53,35 @@ object AirBridgeTransferManager {
     }
 
     fun setLatestScreenshot(file: File, mimeType: String = "image/jpeg") {
-        if (file.exists() && file.length() > 0L) { latestMediaFile = file; latestMediaMimeType = mimeType }
+        if (file.exists() && file.length() > 0L) {
+            latestMediaFile = file
+            latestMediaMimeType = mimeType
+            startAcceptanceWindow()
+        }
     }
 
     fun setLatestVideo(file: File, mimeType: String) {
         if (file.exists() && file.length() > 0L && mimeType.startsWith("video/")) {
             latestMediaFile = file
             latestMediaMimeType = mimeType
+            startAcceptanceWindow()
+        }
+    }
+
+    /** Starts a fresh 50-second window whenever a complete media item is ready. */
+    private fun startAcceptanceWindow() {
+        val generation = synchronized(this) {
+            mediaReadyAtElapsedMs = SystemClock.elapsedRealtime()
+            ++mediaReadyGeneration
+        }
+        reportStatus("Transfer request ready · Receiver has 50 seconds to accept")
+        io.execute {
+            Thread.sleep(ACCEPTANCE_WINDOW_MS)
+            if (mediaReadyGeneration == generation &&
+                SystemClock.elapsedRealtime() - mediaReadyAtElapsedMs >= ACCEPTANCE_WINDOW_MS
+            ) {
+                reportStatus("The 50 second time is out · Receiver did not accept the request")
+            }
         }
     }
 
@@ -103,6 +129,11 @@ object AirBridgeTransferManager {
                     val header = headerBytes.toString("US-ASCII")
                     if (!header.startsWith("HTTP/1.1 200")) {
                         if (header.startsWith("HTTP/1.1 404")) sawFile = true
+                        if (header.startsWith("HTTP/1.1 408")) {
+                            reportStatus("The 50 second time is out · This transfer request has expired")
+                            socket.close()
+                            return@execute
+                        }
                         reportStatus(if (header.startsWith("HTTP/1.1 404")) "Sender connected · No media is ready to send" else "Sender connection failed · Trying another device")
                         socket.close()
                         continue
@@ -205,13 +236,22 @@ object AirBridgeTransferManager {
                 var line = readAsciiLine(input)
                 while (line.isNotEmpty()) line = readAsciiLine(input)
                 val file = latestMediaFile
+                val mimeType = latestMediaMimeType
+                val readyAt = mediaReadyAtElapsedMs
                 val output: OutputStream = socket.getOutputStream()
                 if (file == null || !file.exists()) {
                     output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                     output.flush()
                     return
                 }
-                output.write("HTTP/1.1 200 OK\r\nContent-Type: ${latestMediaMimeType}\r\nContent-Length: ${file.length()}\r\nConnection: close\r\n\r\n".toByteArray())
+                if (readyAt == 0L || SystemClock.elapsedRealtime() - readyAt >= ACCEPTANCE_WINDOW_MS) {
+                    output.write("HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\nX-AirBridge-Status: The 50 second time is out\r\nConnection: close\r\n\r\n".toByteArray())
+                    output.flush()
+                    reportStatus("The 50 second time is out · No receiver accepted the request")
+                    return
+                }
+                reportStatus("Receiver accepted transfer request · Sending media")
+                output.write("HTTP/1.1 200 OK\r\nContent-Type: ${mimeType}\r\nContent-Length: ${file.length()}\r\nConnection: close\r\n\r\n".toByteArray())
                 FileInputStream(file).use { source -> source.copyTo(output) }
                 output.flush()
             } catch (_: Exception) { }
