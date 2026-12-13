@@ -119,7 +119,7 @@ private fun ScreenshotGestureSetup(onOpenAccessibilitySettings: () -> Unit) {
             )
             Spacer(Modifier.height(16.dp))
             Text(
-                text = "Close your fist to capture a screenshot. Show a V-sign while a video is open in Samsung Gallery to select it. Open your palm on the receiving AirBridge device to receive that video.",
+                text = "Open any video so its title or URL is visible, then close your fist to capture the screen. AirBridge reads the screenshot and searches this phone for a matching MP4. Show an open palm on the receiving AirBridge device to receive the matched video or screenshot.",
                 color = Color.LightGray,
                 style = MaterialTheme.typography.bodyLarge
             )
@@ -129,7 +129,7 @@ private fun ScreenshotGestureSetup(onOpenAccessibilitySettings: () -> Unit) {
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                text = "Enable AirBridge Accessibility with window-content access. Camera, photo and video permissions are required.",
+                text = "Enable AirBridge Screenshot Gesture. Camera, photo and video permissions are required.",
                 color = Color.Gray,
                 style = MaterialTheme.typography.bodySmall
             )

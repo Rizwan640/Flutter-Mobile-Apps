@@ -45,8 +45,8 @@ object AirBridgeTransferManager {
         startDiscoveryAndAdvertise()
     }
 
-    fun setLatestScreenshot(file: File) {
-        if (file.exists() && file.length() > 0L) { latestMediaFile = file; latestMediaMimeType = "image/jpeg" }
+    fun setLatestScreenshot(file: File, mimeType: String = "image/jpeg") {
+        if (file.exists() && file.length() > 0L) { latestMediaFile = file; latestMediaMimeType = mimeType }
     }
 
     fun setLatestVideo(file: File, mimeType: String) {
@@ -190,7 +190,7 @@ object AirBridgeTransferManager {
                     output.flush()
                     return
                 }
-                output.write("HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: ${file.length()}\r\nConnection: close\r\n\r\n".toByteArray())
+                output.write("HTTP/1.1 200 OK\r\nContent-Type: ${latestMediaMimeType}\r\nContent-Length: ${file.length()}\r\nConnection: close\r\n\r\n".toByteArray())
                 FileInputStream(file).use { source -> source.copyTo(output) }
                 output.flush()
             } catch (_: Exception) { }

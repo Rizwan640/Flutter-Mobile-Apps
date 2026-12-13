@@ -20,6 +20,10 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import android.media.RingtoneManager
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -48,7 +52,6 @@ class BackgroundKeepAliveService : LifecycleService() {
     private var fistGestureLatched = false
     private var lastScreenshotRequestAt = 0L
     private var openPalmGestureLatched = false
-    private var vSignGestureLatched = false
     private var candidateGesture = 0
     private var candidateSinceMs = 0L
     private var candidateFrameCount = 0
@@ -58,6 +61,7 @@ class BackgroundKeepAliveService : LifecycleService() {
     private var lastTransferRequestAt = 0L
     private var pendingScreenshotSinceSeconds = 0L
     private var screenshotObserver: ContentObserver? = null
+    private var textRecognizer: TextRecognizer? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -67,6 +71,7 @@ class BackgroundKeepAliveService : LifecycleService() {
             Handler(Looper.getMainLooper()).post { announceScreenshotReceived(receivedUri) }
         }
         AirBridgeTransferManager.start(applicationContext)
+        textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         registerScreenshotObserver()
         startHandTracking()
     }
@@ -284,30 +289,6 @@ class BackgroundKeepAliveService : LifecycleService() {
             }
         }
 
-        if (detectedGesture == GESTURE_V_SIGN && !vSignGestureLatched) {
-            vSignGestureLatched = true
-            val videoPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_EXTERNAL_STORAGE
-            val videoPermissionGranted = ContextCompat.checkSelfPermission(this, videoPermission) == PackageManager.PERMISSION_GRANTED
-            val videoUri = if (videoPermissionGranted) AirBridgeAccessibilityService.getSelectedVideoUri() else null
-            if (!videoPermissionGranted) {
-                updateNotification("Allow AirBridge access to videos in app permissions")
-            } else if (videoUri == null) {
-                updateNotification("Gallery title not matched · Keep the video open and try V-sign again")
-            } else {
-                try {
-                    val mimeType = contentResolver.getType(videoUri) ?: "video/mp4"
-                    val extension = mimeType.substringAfter('/', "mp4").substringBefore(';')
-                    val copy = File(cacheDir, "airbridge_selected_video_" + System.currentTimeMillis() + "." + extension)
-                    contentResolver.openInputStream(videoUri)?.use { input ->
-                        copy.outputStream().use { output -> input.copyTo(output) }
-                    } ?: throw IllegalStateException("Cannot read selected Gallery video")
-                    AirBridgeTransferManager.setLatestVideo(copy, mimeType)
-                    updateNotification("Video selected · Open palm on receiving device")
-                } catch (_: Exception) {
-                    updateNotification("Could not prepare the selected Gallery video")
-                }
-            }
-        }
 
         if (detectedGesture == GESTURE_OPEN_PALM && !openPalmGestureLatched &&
             now - lastTransferRequestAt >= TRANSFER_COOLDOWN_MS
@@ -368,25 +349,12 @@ class BackgroundKeepAliveService : LifecycleService() {
             thumbTipToIndexBase <= palmWidth * FIST_THUMB_SPREAD_RATIO &&
             thumbToPalmCenter <= palmWidth * FIST_THUMB_CENTER_RATIO
 
-        val indexAndMiddleStraight =
-            fingerAngles[0] >= OPEN_MIN_FINGER_ANGLE &&
-                distance2d(hand[8], wrist) > distance2d(hand[6], wrist) * OPEN_TIP_PIP_RATIO &&
-            fingerAngles[1] >= OPEN_MIN_FINGER_ANGLE &&
-                distance2d(hand[12], wrist) > distance2d(hand[10], wrist) * OPEN_TIP_PIP_RATIO
-        val ringAndPinkyCurled =
-            fingerAngles[2] <= FIST_MAX_FINGER_ANGLE &&
-                distance2d(hand[16], wrist) < distance2d(hand[14], wrist) * FIST_TIP_PIP_RATIO &&
-            fingerAngles[3] <= FIST_MAX_FINGER_ANGLE &&
-                distance2d(hand[20], wrist) < distance2d(hand[18], wrist) * FIST_TIP_PIP_RATIO
-        val strictVSign = indexAndMiddleStraight && ringAndPinkyCurled
-
         val strictOpenPalm = fingersClearlyStraight &&
             thumbAngle >= OPEN_MIN_THUMB_ANGLE &&
             thumbTipToIndexBase >= palmWidth * OPEN_THUMB_SPREAD_RATIO
 
         return when {
             strictFist -> GESTURE_FIST
-            strictVSign -> GESTURE_V_SIGN
             strictOpenPalm -> GESTURE_OPEN_PALM
             else -> GESTURE_NEUTRAL
         }
@@ -438,7 +406,6 @@ class BackgroundKeepAliveService : LifecycleService() {
         ) {
             fistGestureLatched = false
             openPalmGestureLatched = false
-            vSignGestureLatched = false
         }
     }
 
@@ -490,9 +457,10 @@ class BackgroundKeepAliveService : LifecycleService() {
                     contentResolver.openInputStream(uri)?.use { input ->
                         val copy = File(cacheDir, "airbridge_latest_screenshot.$extension")
                         copy.outputStream().use { output -> input.copyTo(output) }
-                        AirBridgeTransferManager.setLatestScreenshot(copy)
+                        AirBridgeTransferManager.setLatestScreenshot(copy, mimeType)
                         pendingScreenshotSinceSeconds = 0L
-                        updateNotification("Screenshot ready · Show open palm on receiving device")
+                        updateNotification("Screenshot captured · Reading visible video title")
+                        analyzeScreenshotForVideo(copy)
                         return
                     }
                 }
@@ -503,6 +471,102 @@ class BackgroundKeepAliveService : LifecycleService() {
             return
         } catch (_: Exception) { }
         Handler(Looper.getMainLooper()).postDelayed({ findNewScreenshot(attempt + 1) }, 500L)
+    }
+
+
+    private fun analyzeScreenshotForVideo(screenshot: File) {
+        val recognizer = textRecognizer ?: run {
+            updateNotification("Screenshot ready · Text recognition unavailable")
+            return
+        }
+        try {
+            val image = InputImage.fromFilePath(this, Uri.fromFile(screenshot))
+            recognizer.process(image).addOnSuccessListener { result ->
+                val titleLines = result.textBlocks.flatMap { it.lines }
+                    .filter { line -> (line.boundingBox?.top ?: Int.MAX_VALUE) < image.height * 0.28f }
+                    .sortedBy { it.boundingBox?.top ?: Int.MAX_VALUE }
+                    .map { it.text.trim() }.filter { it.length >= 10 }
+                val candidates = LinkedHashSet<String>()
+                titleLines.forEach { line ->
+                    candidates.add(line)
+                    Regex("https?://[^\\s]+", RegexOption.IGNORE_CASE).findAll(line).forEach { match ->
+                        val name = match.value.substringBefore('?').substringBefore('#')
+                            .substringAfterLast('/').trimEnd('.', ',', ')', ']')
+                        if (name.length >= 10) candidates.add(name)
+                    }
+                }
+                val match = findBestLocalMp4Match(candidates)
+                if (match == null) {
+                    updateNotification("Screenshot ready · No unique matching MP4 title found")
+                    return@addOnSuccessListener
+                }
+                try {
+                    val videoFile = File(cacheDir, "airbridge_selected_${System.currentTimeMillis()}.mp4")
+                    contentResolver.openInputStream(match.first)?.use { input ->
+                        videoFile.outputStream().use { output -> input.copyTo(output) }
+                    } ?: throw IllegalStateException("Cannot read matched MP4")
+                    if (videoFile.length() <= 0L) throw IllegalStateException("Matched MP4 is empty")
+                    AirBridgeTransferManager.setLatestVideo(videoFile, "video/mp4")
+                    updateNotification("MP4 matched: ${match.second} · Ready, show open palm on receiver")
+                } catch (_: Exception) {
+                    updateNotification("MP4 title matched but file could not be prepared")
+                }
+            }.addOnFailureListener {
+                updateNotification("Screenshot ready · Could not read visible title")
+            }
+        } catch (_: Exception) {
+            updateNotification("Screenshot ready · Could not process screenshot text")
+        }
+    }
+
+    private fun findBestLocalMp4Match(candidates: Set<String>): Pair<Uri, String>? {
+        val normalizedCandidates = candidates.mapNotNull { raw ->
+            val cleaned = raw.substringAfterLast('/').substringBefore('?').substringBefore('#')
+                .trim().trimEnd('…', '.', ',', ')', ']')
+            val normalized = cleaned.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+            if (normalized.length < 10) null else normalized
+        }.distinct()
+        if (normalizedCandidates.isEmpty()) return null
+        val scores = LinkedHashMap<Uri, Pair<Double, String>>()
+        val projection = arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME)
+        contentResolver.query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, projection,
+            "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?", arrayOf("%.mp4"), null)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)) ?: continue
+                if (!name.endsWith(".mp4", ignoreCase = true)) continue
+                val stem = name.substringBeforeLast('.').lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+                if (stem.isEmpty()) continue
+                var best = 0.0
+                for (candidate in normalizedCandidates) {
+                    val prefix = stem.take(candidate.length)
+                    val score = if (stem.startsWith(candidate)) 1.0 else {
+                        1.0 - editDistance(candidate, prefix).toDouble() / maxOf(candidate.length, prefix.length, 1)
+                    }
+                    if (score > best) best = score
+                }
+                if (best >= 0.78) {
+                    val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID))
+                    scores[Uri.withAppendedPath(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id.toString())] = best to name
+                }
+            }
+        } ?: return null
+        val ranked = scores.entries.sortedByDescending { it.value.first }
+        if (ranked.isEmpty() || (ranked.size > 1 && ranked[0].value.first - ranked[1].value.first < 0.12)) return null
+        return ranked[0].key to ranked[0].value.second
+    }
+
+    private fun editDistance(first: String, second: String): Int {
+        var previous = IntArray(second.length + 1) { it }
+        for (i in first.indices) {
+            val current = IntArray(second.length + 1)
+            current[0] = i + 1
+            for (j in second.indices) {
+                val cost = if (first[i] == second[j]) 0 else 1
+                current[j + 1] = minOf(current[j] + 1, previous[j + 1] + 1, previous[j] + cost)
+            }
+            previous = current
+        }
+        return previous[second.length]
     }
 
     private fun distance(
@@ -613,6 +677,8 @@ class BackgroundKeepAliveService : LifecycleService() {
         handLandmarker?.close()
         handLandmarker = null
         AirBridgeTransferManager.onReceiveComplete = null
+        textRecognizer?.close()
+        textRecognizer = null
         receivedTts?.stop()
         receivedTts?.shutdown()
         receivedTts = null
@@ -635,7 +701,6 @@ class BackgroundKeepAliveService : LifecycleService() {
         private const val TRANSFER_COOLDOWN_MS = 2500L
         private const val GESTURE_FIST = 1
         private const val GESTURE_OPEN_PALM = 2
-        private const val GESTURE_V_SIGN = 3
         private const val GESTURE_NEUTRAL = 0
         private const val GESTURE_HOLD_MS = 950L
         private const val MIN_GESTURE_STABLE_FRAMES = 10
