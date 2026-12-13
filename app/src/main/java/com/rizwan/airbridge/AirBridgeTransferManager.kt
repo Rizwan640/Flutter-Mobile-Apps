@@ -48,6 +48,7 @@ object AirBridgeTransferManager {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val connectedEndpoints = ConcurrentHashMap<String, String>()
+    private val connectingEndpoints = ConcurrentHashMap.newKeySet<String>()
     private val incomingFiles = ConcurrentHashMap<Long, Payload>()
 
     @Volatile var onReceiveComplete: ((Uri) -> Unit)? = null
@@ -72,23 +73,29 @@ object AirBridgeTransferManager {
                 SERVICE_ID,
                 connectionLifecycleCallback,
                 AdvertisingOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
-            ).addOnFailureListener { error ->
-                notifyStatus("Nearby advertising unavailable: ${error.localizedMessage ?: "check permissions and radios"}")
+            ).addOnSuccessListener {
+                notifyStatus("AirBridge is advertising for nearby devices")
+            }.addOnFailureListener { error ->
+                notifyStatus("Nearby advertising failed: ${error.localizedMessage ?: error.javaClass.simpleName}")
             }
 
             connections.startDiscovery(
                 SERVICE_ID,
                 endpointDiscoveryCallback,
                 DiscoveryOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
-            ).addOnFailureListener { error ->
-                notifyStatus("Nearby discovery unavailable: ${error.localizedMessage ?: "check permissions and radios"}")
+            ).addOnSuccessListener {
+                notifyStatus("Searching for nearby AirBridge devices")
+            }.addOnFailureListener { error ->
+                notifyStatus("Nearby discovery failed: ${error.localizedMessage ?: error.javaClass.simpleName}")
             }
             started = true
             notifyStatus("Searching for nearby AirBridge devices")
         } catch (error: SecurityException) {
-            notifyStatus("Allow nearby-device permissions to connect AirBridge devices")
+            started = false
+            notifyStatus("Nearby permission denied: ${error.localizedMessage ?: "allow Bluetooth and nearby-device permissions"}")
         } catch (error: Exception) {
-            notifyStatus("Nearby connection unavailable: ${error.localizedMessage ?: "check Bluetooth and Wi-Fi"}")
+            started = false
+            notifyStatus("Nearby startup failed: ${error.localizedMessage ?: error.javaClass.simpleName}")
         }
     }
 
@@ -196,9 +203,19 @@ object AirBridgeTransferManager {
         override fun onEndpointFound(endpointId: String, info: DiscoveredEndpointInfo) {
             // Deterministic initiator prevents both peers from requesting the same
             // connection at once. Both still advertise and discover (mesh topology).
-            if (localEndpointName.compareTo(info.endpointName) < 0) {
+            if (localEndpointName.compareTo(info.endpointName) < 0 &&
+                !connectedEndpoints.containsKey(endpointId) &&
+                connectingEndpoints.add(endpointId)
+            ) {
+                notifyStatus("Found ${info.endpointName}; requesting connection")
                 client?.requestConnection(localEndpointName, endpointId, connectionLifecycleCallback)
-                    ?.addOnFailureListener { /* another peer may already be connecting */ }
+                    ?.addOnSuccessListener {
+                        notifyStatus("Connection request sent to ${info.endpointName}; waiting for acceptance")
+                    }
+                    ?.addOnFailureListener { error ->
+                        connectingEndpoints.remove(endpointId)
+                        notifyStatus("Connection request to ${info.endpointName} failed: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                    }
             }
         }
 
@@ -209,11 +226,19 @@ object AirBridgeTransferManager {
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
             // Silent acceptance is intentional for the requested hands-free flow.
             // Nearby encrypts the transport; no manual pairing screen is shown.
+            notifyStatus("Connection handshake with ${info.endpointName}")
             client?.acceptConnection(endpointId, payloadCallback)
-                ?.addOnFailureListener { notifyStatus("Could not accept nearby AirBridge connection") }
+                ?.addOnSuccessListener {
+                    notifyStatus("Accepted connection from ${info.endpointName}; completing handshake")
+                }
+                ?.addOnFailureListener { error ->
+                    connectingEndpoints.remove(endpointId)
+                    notifyStatus("Could not accept ${info.endpointName}: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                }
         }
 
         override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
+            connectingEndpoints.remove(endpointId)
             if (result.status.isSuccess) {
                 connectedEndpoints[endpointId] = endpointId
                 notifyStatus("Connected to ${connectedEndpoints.size} nearby AirBridge device(s)")
@@ -221,11 +246,13 @@ object AirBridgeTransferManager {
                 announceLatestToEndpoint(endpointId)
             } else {
                 connectedEndpoints.remove(endpointId)
+                notifyStatus("Connection failed (Nearby status ${result.status.statusCode}); check permissions and Bluetooth/Wi-Fi radios")
             }
         }
 
         override fun onDisconnected(endpointId: String) {
             connectedEndpoints.remove(endpointId)
+            connectingEndpoints.remove(endpointId)
             if (remoteLatestEndpointId == endpointId) {
                 remoteLatestEndpointId = null
                 remoteCaptureTimestamp = 0L
