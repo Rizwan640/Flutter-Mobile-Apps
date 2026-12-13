@@ -20,7 +20,7 @@ class AirBridgeAccessibilityService : AccessibilityService() {
         if (!pkg.contains("gallery", ignoreCase = true) &&
             !pkg.contains("photos", ignoreCase = true)
         ) {
-            selectedVideoUri = null
+            // System UI and permission-overlay events must not erase the Gallery selection.
             return
         }
         val root = rootInActiveWindow ?: return
@@ -28,8 +28,10 @@ class AirBridgeAccessibilityService : AccessibilityService() {
             val labels = LinkedHashSet<String>()
             collectVisibleLabels(root, labels, 0)
             selectedVideoUri = findUniqueVideoForVisibleTitle(labels)
+            selectedVideoAtMs = android.os.SystemClock.elapsedRealtime()
         } catch (_: Exception) {
             selectedVideoUri = null
+            selectedVideoAtMs = android.os.SystemClock.elapsedRealtime()
         } finally {
             root.recycle()
         }
@@ -46,25 +48,34 @@ class AirBridgeAccessibilityService : AccessibilityService() {
     }
 
     private fun findUniqueVideoForVisibleTitle(labels: Set<String>): Uri? {
-        val prefixes = labels.map { it.trim().substringAfterLast('/').trim().trimEnd('…', '.', ' ') }
-            .filter { it.length >= 8 && !it.contains('\n') && !it.contains(':') && !it.contains('/') }
-            .distinct()
+        // Samsung Gallery truncates the player title with "...". Keep only filename-like
+        // labels so controls such as "Background play on" cannot become candidates.
+        val prefixes = labels.map { raw ->
+            raw.trim().substringAfterLast('/').trim().trimEnd('…', '.', ' ')
+        }.filter { candidate ->
+            candidate.length >= 8 &&
+                candidate.matches(Regex("[A-Za-z0-9._-]+")) &&
+                candidate.any { it.isLetter() } &&
+                candidate.any { it.isDigit() }
+        }.distinct().sortedByDescending { it.length }
+
+        if (prefixes.isEmpty()) return null
+
         val matches = LinkedHashSet<Uri>()
-        for (prefix in prefixes) {
-            contentResolver.query(
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME),
-                "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?",
-                arrayOf(prefix.replace("%", "\\%").replace("_", "\\_") + "%"),
-                null
-            )?.use { cursor ->
-                while (cursor.moveToNext()) {
-                    val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)) ?: continue
-                    if (!name.startsWith(prefix, ignoreCase = true)) continue
-                    val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID))
-                    matches.add(Uri.withAppendedPath(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id.toString()))
-                    if (matches.size > 1) return null
-                }
+        contentResolver.query(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME))
+                    ?: continue
+                if (prefixes.none { prefix -> name.startsWith(prefix, ignoreCase = true) }) continue
+                val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID))
+                matches.add(Uri.withAppendedPath(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id.toString()))
+                if (matches.size > 1) return null
             }
         }
         return matches.singleOrNull()
@@ -81,7 +92,11 @@ class AirBridgeAccessibilityService : AccessibilityService() {
         @Volatile
         private var activeService: AirBridgeAccessibilityService? = null
         @Volatile private var selectedVideoUri: Uri? = null
-        fun getSelectedVideoUri(): Uri? = selectedVideoUri
+        @Volatile private var selectedVideoAtMs: Long = 0L
+        fun getSelectedVideoUri(): Uri? {
+            val age = android.os.SystemClock.elapsedRealtime() - selectedVideoAtMs
+            return selectedVideoUri?.takeIf { selectedVideoAtMs > 0L && age in 0L..20_000L }
+        }
 
         private val mainHandler = Handler(Looper.getMainLooper())
 

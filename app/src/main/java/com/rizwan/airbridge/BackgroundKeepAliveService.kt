@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.net.Uri
 import android.os.Handler
@@ -284,9 +286,13 @@ class BackgroundKeepAliveService : LifecycleService() {
 
         if (detectedGesture == GESTURE_V_SIGN && !vSignGestureLatched) {
             vSignGestureLatched = true
-            val videoUri = AirBridgeAccessibilityService.getSelectedVideoUri()
-            if (videoUri == null) {
-                updateNotification("Gallery video not identified · Keep video open and try again")
+            val videoPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_EXTERNAL_STORAGE
+            val videoPermissionGranted = ContextCompat.checkSelfPermission(this, videoPermission) == PackageManager.PERMISSION_GRANTED
+            val videoUri = if (videoPermissionGranted) AirBridgeAccessibilityService.getSelectedVideoUri() else null
+            if (!videoPermissionGranted) {
+                updateNotification("Allow AirBridge access to videos in app permissions")
+            } else if (videoUri == null) {
+                updateNotification("Gallery title not matched · Keep the video open and try V-sign again")
             } else {
                 try {
                     val mimeType = contentResolver.getType(videoUri) ?: "video/mp4"
