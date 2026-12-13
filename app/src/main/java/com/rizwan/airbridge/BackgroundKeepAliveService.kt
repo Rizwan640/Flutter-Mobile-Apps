@@ -71,7 +71,10 @@ class BackgroundKeepAliveService : LifecycleService() {
             Handler(Looper.getMainLooper()).post { announceScreenshotReceived(receivedUri) }
         }
         AirBridgeTransferManager.onTransferStatus = { message ->
-            Handler(Looper.getMainLooper()).post { updateNotification(message) }
+            Handler(Looper.getMainLooper()).post {
+                updateNotification(message)
+                showTransferStatusNotification(message)
+            }
         }
         AirBridgeTransferManager.start(applicationContext)
         textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
@@ -599,6 +602,18 @@ class BackgroundKeepAliveService : LifecycleService() {
             .notify(NOTIFICATION_ID, buildNotification(message))
     }
 
+    private fun showTransferStatusNotification(message: String) {
+        val notification = NotificationCompat.Builder(this, TRANSFER_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_send)
+            .setContentTitle("AirBridge · Transfer")
+            .setContentText(message)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(TRANSFER_NOTIFICATION_ID, notification)
+    }
+
     private fun announceScreenshotReceived(uri: Uri) {
         val mimeType = contentResolver.getType(uri) ?: "image/*"
         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -645,6 +660,17 @@ class BackgroundKeepAliveService : LifecycleService() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val transferChannel = NotificationChannel(
+                TRANSFER_CHANNEL_ID,
+                "AirBridge transfer status",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Shows when a nearby device is found and when media transfer starts or finishes."
+                setSound(null, null)
+                enableVibration(true)
+            }
+            getSystemService(NotificationManager::class.java).createNotificationChannel(transferChannel)
+
             val receivedChannel = NotificationChannel(
                 RECEIVED_CHANNEL_ID,
                 "Screenshot received",
@@ -711,6 +737,8 @@ class BackgroundKeepAliveService : LifecycleService() {
         private const val CHANNEL_ID = "airbridge_background"
         private const val RECEIVED_CHANNEL_ID = "airbridge_received"
         private const val RECEIVED_NOTIFICATION_ID = 4202
+        private const val TRANSFER_NOTIFICATION_ID = 4203
+        private const val TRANSFER_CHANNEL_ID = "airbridge_transfer_status"
         private const val NOTIFICATION_ID = 4101
         private const val HAND_LANDMARKER_MODEL = "hand_landmarker.task"
         private const val SCREENSHOT_COOLDOWN_MS = 1800L
