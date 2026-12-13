@@ -123,7 +123,7 @@ object AirBridgeTransferManager {
                                 output.write(buffer, 0, count)
                                 remaining -= count
                             }
-                        } ?: throw IllegalStateException("Cannot create destination image")
+                        }
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                             val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
                             app.contentResolver.update(uri, done, null, null)
