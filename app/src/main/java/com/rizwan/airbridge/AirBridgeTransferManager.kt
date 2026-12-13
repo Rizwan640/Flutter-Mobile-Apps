@@ -34,6 +34,9 @@ object AirBridgeTransferManager {
     @Volatile private var serverStarted = false
     @Volatile private var ownServiceName = ""
     @Volatile var onReceiveComplete: ((android.net.Uri) -> Unit)? = null
+    @Volatile var onTransferStatus: ((String) -> Unit)? = null
+
+    private fun reportStatus(message: String) { onTransferStatus?.invoke(message) }
 
     private data class Peer(val host: String, val port: Int, val name: String)
 
@@ -57,16 +60,23 @@ object AirBridgeTransferManager {
     }
 
     fun requestLatestFromPeer() {
-        val app = context ?: return
+        val app = context ?: run { reportStatus("AirBridge service is not ready"); return }
         io.execute {
-            for (discoveryAttempt in 0 until 6) {
+            reportStatus("Request accepted · You can lower your hand")
+            var sawPeer = false
+            var sawConnection = false
+            var sawFile = false
+            for (discoveryAttempt in 0 until 10) {
                 val discoveredPeers = peers.entries.sortedBy { it.key }
                 if (discoveredPeers.isEmpty()) {
+                    reportStatus("Searching for sender · " + (discoveryAttempt + 1) + "/10")
                     Thread.sleep(700L)
                     continue
                 }
+                sawPeer = true
                 for ((_, peer) in discoveredPeers) {
                 try {
+                    reportStatus("AirBridge found · Connecting to " + peer.name)
                     val socket = Socket()
                     socket.connect(java.net.InetSocketAddress(peer.host, peer.port), 1800)
                     socket.soTimeout = 30000
@@ -92,9 +102,12 @@ object AirBridgeTransferManager {
                     }
                     val header = headerBytes.toString("US-ASCII")
                     if (!header.startsWith("HTTP/1.1 200")) {
+                        if (header.startsWith("HTTP/1.1 404")) sawFile = true
+                        reportStatus(if (header.startsWith("HTTP/1.1 404")) "Sender connected · No media is ready to send" else "Sender connection failed · Trying another device")
                         socket.close()
                         continue
                     }
+                    sawConnection = true
                     val lengthText = Regex("(?i)Content-Length: (\\d+)").find(header)?.groupValues?.get(1)
                     val length = lengthText?.toLongOrNull()
                     if (length == null || length <= 0 || length > 2L * 1024L * 1024L * 1024L) {
@@ -103,6 +116,7 @@ object AirBridgeTransferManager {
                     }
                     val contentType = Regex("(?i)Content-Type: ([^\\r\\n]+)").find(header)?.groupValues?.get(1)?.trim() ?: "image/png"
                     val isVideo = contentType.startsWith("video/", ignoreCase = true)
+                    reportStatus(if (isVideo) "Video found · Receiving video…" else "Screenshot found · Receiving…")
                     if (!isVideo && length > 50L * 1024L * 1024L) {
                         socket.close()
                         continue
@@ -144,6 +158,7 @@ object AirBridgeTransferManager {
                             app.contentResolver.update(uri, done, null, null)
                         }
                         socket.close()
+                        reportStatus(if (isVideo) "Video received successfully" else "Screenshot received successfully")
                         onReceiveComplete?.invoke(uri)
                         return@execute
                     } catch (error: Exception) {
@@ -156,6 +171,12 @@ object AirBridgeTransferManager {
                 }
                 Thread.sleep(500L)
             }
+            reportStatus(when {
+                !sawPeer -> "No AirBridge device found · Check same Wi-Fi/hotspot and keep both apps open"
+                !sawConnection && sawFile -> "Device found, but sender has no media ready"
+                !sawConnection -> "Could not connect · Check both devices are on the same network"
+                else -> "Transfer failed · Please try again"
+            })
         }
     }
 
