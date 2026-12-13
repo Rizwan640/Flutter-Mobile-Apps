@@ -26,7 +26,8 @@ object AirBridgeTransferManager {
     private val io = Executors.newCachedThreadPool()
     private val peers = ConcurrentHashMap<String, Peer>()
     @Volatile private var context: Context? = null
-    @Volatile private var latestScreenshot: File? = null
+    @Volatile private var latestMediaFile: File? = null
+    @Volatile private var latestMediaMimeType: String = "image/jpeg"
     @Volatile private var nsd: NsdManager? = null
     @Volatile private var registration: NsdManager.RegistrationListener? = null
     @Volatile private var discovery: NsdManager.DiscoveryListener? = null
@@ -45,7 +46,14 @@ object AirBridgeTransferManager {
     }
 
     fun setLatestScreenshot(file: File) {
-        if (file.exists() && file.length() > 0L) latestScreenshot = file
+        if (file.exists() && file.length() > 0L) { latestMediaFile = file; latestMediaMimeType = "image/jpeg" }
+    }
+
+    fun setLatestVideo(file: File, mimeType: String) {
+        if (file.exists() && file.length() > 0L && mimeType.startsWith("video/")) {
+            latestMediaFile = file
+            latestMediaMimeType = mimeType
+        }
     }
 
     fun requestLatestFromPeer() {
@@ -61,7 +69,7 @@ object AirBridgeTransferManager {
                 try {
                     val socket = Socket()
                     socket.connect(java.net.InetSocketAddress(peer.host, peer.port), 1800)
-                    socket.soTimeout = 5000
+                    socket.soTimeout = 30000
                     socket.getOutputStream().write(
                         "GET /latest HTTP/1.1\r\nHost: ${peer.host}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII)
                     )
@@ -88,22 +96,34 @@ object AirBridgeTransferManager {
                         continue
                     }
                     val lengthText = Regex("(?i)Content-Length: (\\d+)").find(header)?.groupValues?.get(1)
-                    val length = lengthText?.toIntOrNull()
-                    if (length == null || length <= 0 || length > 50 * 1024 * 1024) {
+                    val length = lengthText?.toLongOrNull()
+                    if (length == null || length <= 0 || length > 2L * 1024L * 1024L * 1024L) {
                         socket.close()
                         continue
                     }
                     val contentType = Regex("(?i)Content-Type: ([^\\r\\n]+)").find(header)?.groupValues?.get(1)?.trim() ?: "image/png"
-                    val extension = if (contentType.equals("image/jpeg", true)) "jpg" else "png"
+                    val isVideo = contentType.startsWith("video/", ignoreCase = true)
+                    if (!isVideo && length > 50L * 1024L * 1024L) {
+                        socket.close()
+                        continue
+                    }
+                    val extension = when {
+                        contentType.equals("image/jpeg", true) -> "jpg"
+                        contentType.equals("image/png", true) -> "png"
+                        contentType.equals("video/quicktime", true) -> "mov"
+                        contentType.equals("video/3gpp", true) -> "3gp"
+                        else -> "mp4"
+                    }
                     val values = ContentValues().apply {
-                        put(MediaStore.Images.Media.DISPLAY_NAME, "AirBridge_${System.currentTimeMillis()}.$extension")
-                        put(MediaStore.Images.Media.MIME_TYPE, contentType)
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, "AirBridge_${System.currentTimeMillis()}.$extension")
+                        put(MediaStore.MediaColumns.MIME_TYPE, contentType)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AirBridge")
-                            put(MediaStore.Images.Media.IS_PENDING, 1)
+                            put(MediaStore.MediaColumns.RELATIVE_PATH, if (isVideo) "Movies/AirBridge" else "Pictures/AirBridge")
+                            put(MediaStore.MediaColumns.IS_PENDING, 1)
                         }
                     }
-                    val uri = app.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    val collection = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    val uri = app.contentResolver.insert(collection, values)
                     if (uri == null) {
                         socket.close()
                         continue
@@ -113,14 +133,14 @@ object AirBridgeTransferManager {
                             val buffer = ByteArray(8192)
                             var remaining = length
                             while (remaining > 0) {
-                                val count = input.read(buffer, 0, minOf(buffer.size, remaining))
+                                val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
                                 if (count < 0) throw java.io.EOFException("Screenshot transfer ended early")
                                 output.write(buffer, 0, count)
                                 remaining -= count
                             }
                         } ?: throw IllegalStateException("Cannot create destination image")
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                            val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
                             app.contentResolver.update(uri, done, null, null)
                         }
                         socket.close()
@@ -163,7 +183,7 @@ object AirBridgeTransferManager {
                 val input = BufferedInputStream(socket.getInputStream())
                 var line = readAsciiLine(input)
                 while (line.isNotEmpty()) line = readAsciiLine(input)
-                val file = latestScreenshot
+                val file = latestMediaFile
                 val output: OutputStream = socket.getOutputStream()
                 if (file == null || !file.exists()) {
                     output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())

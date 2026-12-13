@@ -46,6 +46,7 @@ class BackgroundKeepAliveService : LifecycleService() {
     private var fistGestureLatched = false
     private var lastScreenshotRequestAt = 0L
     private var openPalmGestureLatched = false
+    private var vSignGestureLatched = false
     private var candidateGesture = 0
     private var candidateSinceMs = 0L
     private var candidateFrameCount = 0
@@ -281,6 +282,27 @@ class BackgroundKeepAliveService : LifecycleService() {
             }
         }
 
+        if (detectedGesture == GESTURE_V_SIGN && !vSignGestureLatched) {
+            vSignGestureLatched = true
+            val videoUri = AirBridgeAccessibilityService.getSelectedVideoUri()
+            if (videoUri == null) {
+                updateNotification("Gallery video not identified · Keep video open and try again")
+            } else {
+                try {
+                    val mimeType = contentResolver.getType(videoUri) ?: "video/mp4"
+                    val extension = mimeType.substringAfter('/', "mp4").substringBefore(';')
+                    val copy = File(cacheDir, "airbridge_selected_video_" + System.currentTimeMillis() + "." + extension)
+                    contentResolver.openInputStream(videoUri)?.use { input ->
+                        copy.outputStream().use { output -> input.copyTo(output) }
+                    } ?: throw IllegalStateException("Cannot read selected Gallery video")
+                    AirBridgeTransferManager.setLatestVideo(copy, mimeType)
+                    updateNotification("Video selected · Open palm on receiving device")
+                } catch (_: Exception) {
+                    updateNotification("Could not prepare the selected Gallery video")
+                }
+            }
+        }
+
         if (detectedGesture == GESTURE_OPEN_PALM && !openPalmGestureLatched &&
             now - lastTransferRequestAt >= TRANSFER_COOLDOWN_MS
         ) {
@@ -340,12 +362,25 @@ class BackgroundKeepAliveService : LifecycleService() {
             thumbTipToIndexBase <= palmWidth * FIST_THUMB_SPREAD_RATIO &&
             thumbToPalmCenter <= palmWidth * FIST_THUMB_CENTER_RATIO
 
+        val indexAndMiddleStraight =
+            fingerAngles[0] >= OPEN_MIN_FINGER_ANGLE &&
+                distance2d(hand[8], wrist) > distance2d(hand[6], wrist) * OPEN_TIP_PIP_RATIO &&
+            fingerAngles[1] >= OPEN_MIN_FINGER_ANGLE &&
+                distance2d(hand[12], wrist) > distance2d(hand[10], wrist) * OPEN_TIP_PIP_RATIO
+        val ringAndPinkyCurled =
+            fingerAngles[2] <= FIST_MAX_FINGER_ANGLE &&
+                distance2d(hand[16], wrist) < distance2d(hand[14], wrist) * FIST_TIP_PIP_RATIO &&
+            fingerAngles[3] <= FIST_MAX_FINGER_ANGLE &&
+                distance2d(hand[20], wrist) < distance2d(hand[18], wrist) * FIST_TIP_PIP_RATIO
+        val strictVSign = indexAndMiddleStraight && ringAndPinkyCurled
+
         val strictOpenPalm = fingersClearlyStraight &&
             thumbAngle >= OPEN_MIN_THUMB_ANGLE &&
             thumbTipToIndexBase >= palmWidth * OPEN_THUMB_SPREAD_RATIO
 
         return when {
             strictFist -> GESTURE_FIST
+            strictVSign -> GESTURE_V_SIGN
             strictOpenPalm -> GESTURE_OPEN_PALM
             else -> GESTURE_NEUTRAL
         }
@@ -397,6 +432,7 @@ class BackgroundKeepAliveService : LifecycleService() {
         ) {
             fistGestureLatched = false
             openPalmGestureLatched = false
+            vSignGestureLatched = false
         }
     }
 
@@ -488,13 +524,13 @@ class BackgroundKeepAliveService : LifecycleService() {
         val notification = NotificationCompat.Builder(this, RECEIVED_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_gallery)
             .setContentTitle("AirBridge · Received")
-            .setContentText("Screenshot received. Tap to open.")
+            .setContentText(if (mimeType.startsWith("video/")) "Video received. Tap to open." else "Screenshot received. Tap to open.")
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(pendingIntent)
             .build()
         getSystemService(NotificationManager::class.java).notify(RECEIVED_NOTIFICATION_ID, notification)
-        try { startActivity(viewIntent) } catch (_: Exception) { updateNotification("Screenshot received · Tap the Received notification to open") }
+        try { startActivity(viewIntent) } catch (_: Exception) { updateNotification(if (mimeType.startsWith("video/")) "Video received · Tap the Received notification to open" else "Screenshot received · Tap the Received notification to open") }
         if (receivedTts == null) {
             receivedTts = TextToSpeech(applicationContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
@@ -593,6 +629,7 @@ class BackgroundKeepAliveService : LifecycleService() {
         private const val TRANSFER_COOLDOWN_MS = 2500L
         private const val GESTURE_FIST = 1
         private const val GESTURE_OPEN_PALM = 2
+        private const val GESTURE_V_SIGN = 3
         private const val GESTURE_NEUTRAL = 0
         private const val GESTURE_HOLD_MS = 950L
         private const val MIN_GESTURE_STABLE_FRAMES = 10

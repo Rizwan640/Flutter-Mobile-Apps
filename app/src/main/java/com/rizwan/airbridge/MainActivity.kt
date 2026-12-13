@@ -34,6 +34,11 @@ class MainActivity : ComponentActivity() {
 
     private val photoPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            requestVideoPermissionAndStartService()
+        }
+
+    private val videoPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             startAirBridgeService()
         }
 
@@ -72,6 +77,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun requestVideoPermissionAndStartService() {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            val permission = Manifest.permission.READ_MEDIA_VIDEO
+            if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
+                startAirBridgeService()
+            } else {
+                videoPermissionLauncher.launch(permission)
+            }
+        } else {
+            startAirBridgeService()
+        }
+    }
+
     private fun startAirBridgeService() {
         ContextCompat.startForegroundService(
             this,
@@ -101,7 +119,7 @@ private fun ScreenshotGestureSetup(onOpenAccessibilitySettings: () -> Unit) {
             )
             Spacer(Modifier.height(16.dp))
             Text(
-                text = "Close your fist to capture a screenshot. Open your palm on another AirBridge device on the same Wi-Fi to receive it.",
+                text = "Close your fist to capture a screenshot. Show a V-sign while a video is open in Samsung Gallery to select it. Open your palm on the receiving AirBridge device to receive that video.",
                 color = Color.LightGray,
                 style = MaterialTheme.typography.bodyLarge
             )
@@ -111,7 +129,7 @@ private fun ScreenshotGestureSetup(onOpenAccessibilitySettings: () -> Unit) {
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                text = "Enable AirBridge Screenshot Gesture in Accessibility settings. Camera and photo access are required for screenshot capture and transfer.",
+                text = "Enable AirBridge Accessibility with window-content access. Camera, photo and video permissions are required.",
                 color = Color.Gray,
                 style = MaterialTheme.typography.bodySmall
             )
