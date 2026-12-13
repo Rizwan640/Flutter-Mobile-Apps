@@ -7,6 +7,7 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.provider.MediaStore
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -61,12 +62,13 @@ object AirBridgeTransferManager {
                 for ((_, peer) in discoveredPeers) {
                 try {
                     val socket = Socket()
-                    socket.connect(java.net.InetSocketAddress(peer.host, peer.port), 1800)
+                    socket.connect(java.net.InetSocketAddress(peer.host, peer.port), 1200)
                     socket.soTimeout = 5000
+                    socket.tcpNoDelay = true
                     socket.getOutputStream().write(
                         "GET /latest HTTP/1.1\r\nHost: ${peer.host}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII)
                     )
-                    val input = BufferedInputStream(socket.getInputStream())
+                    val input = BufferedInputStream(socket.getInputStream(), 64 * 1024)
                     val headerBytes = ByteArrayOutputStream()
                     var matched = 0
                     while (headerBytes.size() < 8192) {
@@ -110,8 +112,10 @@ object AirBridgeTransferManager {
                         continue
                     }
                     try {
-                        app.contentResolver.openOutputStream(uri)?.use { output ->
-                            val buffer = ByteArray(8192)
+                        val rawOutput = app.contentResolver.openOutputStream(uri)
+                            if (rawOutput == null) throw IllegalStateException("Cannot create destination image")
+                            BufferedOutputStream(rawOutput, 64 * 1024).use { output ->
+                            val buffer = ByteArray(64 * 1024)
                             var remaining = length
                             while (remaining > 0) {
                                 val count = input.read(buffer, 0, minOf(buffer.size, remaining))
@@ -161,18 +165,19 @@ object AirBridgeTransferManager {
         client.use { socket ->
             try {
                 socket.soTimeout = 3000
-                val input = BufferedInputStream(socket.getInputStream())
+                socket.tcpNoDelay = true
+                val input = BufferedInputStream(socket.getInputStream(), 16 * 1024)
                 var line = readAsciiLine(input)
                 while (line.isNotEmpty()) line = readAsciiLine(input)
                 val file = latestScreenshot
-                val output: OutputStream = socket.getOutputStream()
+                val output: OutputStream = BufferedOutputStream(socket.getOutputStream(), 64 * 1024)
                 if (file == null || !file.exists()) {
                     output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                     output.flush()
                     return
                 }
                 output.write("HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: ${file.length()}\r\nConnection: close\r\n\r\n".toByteArray())
-                FileInputStream(file).use { source -> source.copyTo(output) }
+                FileInputStream(file).use { source -> source.copyTo(output, bufferSize = 64 * 1024) }
                 output.flush()
             } catch (_: Exception) { }
         }
