@@ -34,7 +34,6 @@ import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarkerResult
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 
 class BackgroundKeepAliveService : LifecycleService() {
     private var textToSpeech: TextToSpeech? = null
@@ -54,10 +53,8 @@ class BackgroundKeepAliveService : LifecycleService() {
     private var neutralSinceMs = 0L
     private var neutralFrameCount = 0
     private var lastTransferRequestAt = 0L
-    @Volatile private var pendingScreenshotSinceSeconds = 0L
+    private var pendingScreenshotSinceSeconds = 0L
     private var screenshotObserver: ContentObserver? = null
-    private var screenshotExecutor: ExecutorService? = null
-    private val screenshotScanRunning = AtomicBoolean(false)
 
     override fun onCreate() {
         super.onCreate()
@@ -66,11 +63,7 @@ class BackgroundKeepAliveService : LifecycleService() {
         AirBridgeTransferManager.onReceiveComplete = { receivedUri ->
             Handler(Looper.getMainLooper()).post { announceScreenshotReceived(receivedUri) }
         }
-        AirBridgeTransferManager.onStatusChanged = { message ->
-            Handler(Looper.getMainLooper()).post { updateNotification(message) }
-        }
         AirBridgeTransferManager.start(applicationContext)
-        screenshotExecutor = Executors.newSingleThreadExecutor()
         registerScreenshotObserver()
         startHandTracking()
     }
@@ -282,7 +275,7 @@ class BackgroundKeepAliveService : LifecycleService() {
             if (AirBridgeAccessibilityService.requestSystemScreenshot()) {
                 pendingScreenshotSinceSeconds = System.currentTimeMillis() / 1000L
                 updateNotification("Fist confirmed · Capturing screenshot")
-                scheduleScreenshotLookup(120L)
+                Handler(Looper.getMainLooper()).postDelayed({ findNewScreenshot(0) }, 700L)
             } else {
                 updateNotification("Fist confirmed · Enable AirBridge Accessibility")
             }
@@ -294,7 +287,7 @@ class BackgroundKeepAliveService : LifecycleService() {
             openPalmGestureLatched = true
             lastTransferRequestAt = now
             updateNotification("Open palm confirmed · Looking for AirBridge device")
-            AirBridgeTransferManager.requestLatestFromPeers()
+            AirBridgeTransferManager.requestLatestFromPeer()
         }
     }
 
@@ -410,7 +403,7 @@ class BackgroundKeepAliveService : LifecycleService() {
     private fun registerScreenshotObserver() {
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
-                if (pendingScreenshotSinceSeconds > 0L) scheduleScreenshotLookup(0L)
+                if (pendingScreenshotSinceSeconds > 0L) findNewScreenshot(0)
             }
         }
         screenshotObserver = observer
@@ -423,77 +416,51 @@ class BackgroundKeepAliveService : LifecycleService() {
         } catch (_: Exception) { }
     }
 
-    /**
-     * MediaStore lookup and file copying run on a worker thread, never on the
-     * main/UI thread. A short retry loop handles OEM screenshot-save latency.
-     */
-    private fun scheduleScreenshotLookup(delayMs: Long) {
-        if (pendingScreenshotSinceSeconds <= 0L) return
-        Handler(Looper.getMainLooper()).postDelayed({
-            if (!screenshotScanRunning.compareAndSet(false, true)) return@postDelayed
-            screenshotExecutor?.execute {
-                try {
-                    findNewScreenshot()
-                } finally {
-                    screenshotScanRunning.set(false)
-                }
-            } ?: screenshotScanRunning.set(false)
-        }, delayMs)
-    }
-
-    private fun findNewScreenshot() {
-        val sinceSeconds = pendingScreenshotSinceSeconds
-        if (sinceSeconds <= 0L) return
-        repeat(9) { attempt ->
-            if (pendingScreenshotSinceSeconds <= 0L) return
-            try {
-                val projection = arrayOf(
-                    MediaStore.Images.Media._ID,
-                    MediaStore.Images.Media.DISPLAY_NAME,
-                    MediaStore.Images.Media.DATE_ADDED,
-                    MediaStore.Images.Media.RELATIVE_PATH,
-                    MediaStore.Images.Media.MIME_TYPE
-                )
-                contentResolver.query(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    projection,
-                    "${MediaStore.Images.Media.DATE_ADDED} >= ?",
-                    arrayOf((sinceSeconds - 1L).toString()),
-                    "${MediaStore.Images.Media.DATE_ADDED} DESC"
-                )?.use { cursor ->
-                    while (cursor.moveToNext()) {
-                        val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)) ?: ""
-                        val pathIndex = cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
-                        val relativePath = if (pathIndex >= 0) cursor.getString(pathIndex) ?: "" else ""
-                        if (!name.contains("screenshot", ignoreCase = true) &&
-                            !relativePath.contains("screenshot", ignoreCase = true)
-                        ) continue
-                        val mimeIndex = cursor.getColumnIndex(MediaStore.Images.Media.MIME_TYPE)
-                        val mimeType = if (mimeIndex >= 0) cursor.getString(mimeIndex) ?: "image/png" else "image/png"
-                        val extension = if (mimeType == "image/jpeg") "jpg" else "png"
-                        val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID))
-                        val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString())
-                        contentResolver.openInputStream(uri)?.use { input ->
-                            val copy = File(cacheDir, "airbridge_latest_screenshot.$extension")
-                            copy.outputStream().buffered(64 * 1024).use { output ->
-                                input.copyTo(output, bufferSize = 64 * 1024)
-                            }
-                            AirBridgeTransferManager.setLatestScreenshot(copy)
-                            pendingScreenshotSinceSeconds = 0L
-                            updateNotification("Screenshot ready · Show open palm on receiving device")
-                            return
-                        }
+    private fun findNewScreenshot(attempt: Int) {
+        if (pendingScreenshotSinceSeconds <= 0L || attempt >= 8) return
+        try {
+            val projection = arrayOf(
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.DATE_ADDED,
+                MediaStore.Images.Media.RELATIVE_PATH,
+                MediaStore.Images.Media.MIME_TYPE
+            )
+            contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                "${MediaStore.Images.Media.DATE_ADDED} >= ?",
+                arrayOf((pendingScreenshotSinceSeconds - 1L).toString()),
+                "${MediaStore.Images.Media.DATE_ADDED} DESC"
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)) ?: ""
+                    val pathIndex = cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+                    val relativePath = if (pathIndex >= 0) cursor.getString(pathIndex) ?: "" else ""
+                    if (!name.contains("screenshot", ignoreCase = true) &&
+                        !relativePath.contains("screenshot", ignoreCase = true)
+                    ) continue
+                    val mimeIndex = cursor.getColumnIndex(MediaStore.Images.Media.MIME_TYPE)
+                    val mimeType = if (mimeIndex >= 0) cursor.getString(mimeIndex) ?: "image/png" else "image/png"
+                    val extension = if (mimeType == "image/jpeg") "jpg" else "png"
+                    val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID))
+                    val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString())
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        val copy = File(cacheDir, "airbridge_latest_screenshot.$extension")
+                        copy.outputStream().use { output -> input.copyTo(output) }
+                        AirBridgeTransferManager.setLatestScreenshot(copy)
+                        pendingScreenshotSinceSeconds = 0L
+                        updateNotification("Screenshot ready · Show open palm on receiving device")
+                        return
                     }
                 }
-            } catch (_: SecurityException) {
-                updateNotification("Allow photo access to share screenshots")
-                pendingScreenshotSinceSeconds = 0L
-                return
-            } catch (_: Exception) { }
-            if (attempt < 8) Thread.sleep(150L)
-        }
-        pendingScreenshotSinceSeconds = 0L
-        updateNotification("Screenshot save not detected · Try the fist gesture again")
+            }
+        } catch (_: SecurityException) {
+            updateNotification("Allow photo access to share screenshots")
+            pendingScreenshotSinceSeconds = 0L
+            return
+        } catch (_: Exception) { }
+        Handler(Looper.getMainLooper()).postDelayed({ findNewScreenshot(attempt + 1) }, 500L)
     }
 
     private fun distance(
@@ -597,8 +564,6 @@ class BackgroundKeepAliveService : LifecycleService() {
     override fun onDestroy() {
         screenshotObserver?.let { contentResolver.unregisterContentObserver(it) }
         screenshotObserver = null
-        screenshotExecutor?.shutdown()
-        screenshotExecutor = null
         cameraProvider?.unbindAll()
         cameraProvider = null
         cameraExecutor?.shutdown()
@@ -606,7 +571,6 @@ class BackgroundKeepAliveService : LifecycleService() {
         handLandmarker?.close()
         handLandmarker = null
         AirBridgeTransferManager.onReceiveComplete = null
-        AirBridgeTransferManager.onStatusChanged = null
         receivedTts?.stop()
         receivedTts?.shutdown()
         receivedTts = null
@@ -630,8 +594,8 @@ class BackgroundKeepAliveService : LifecycleService() {
         private const val GESTURE_FIST = 1
         private const val GESTURE_OPEN_PALM = 2
         private const val GESTURE_NEUTRAL = 0
-        private const val GESTURE_HOLD_MS = 600L
-        private const val MIN_GESTURE_STABLE_FRAMES = 7
+        private const val GESTURE_HOLD_MS = 950L
+        private const val MIN_GESTURE_STABLE_FRAMES = 10
         private const val MAX_FRAME_GAP_MS = 350L
         private const val NEUTRAL_RELEASE_MS = 500L
         private const val MIN_NEUTRAL_FRAMES = 5
