@@ -162,20 +162,41 @@ object AirBridgeAnimationOverlay {
             canvas.drawCircle(cx, cy, waveRadius * 0.72f, ringPaint.apply { alpha = (190f * fade).toInt().coerceIn(0, 190) })
             canvas.drawCircle(cx, cy, waveRadius * 0.42f, ringPaint.apply { alpha = (145f * fade).toInt().coerceIn(0, 145) })
 
-            val symbol = when (mode) {
-                PALM -> "✋"
-                GRAB -> if (p < 0.62f) "✊" else "▣"
-                MOVE -> "▣"
-                else -> "✋"
+            // Force text-presentation glyphs so Android does not render yellow emoji.
+            val showHand = mode == PALM || mode == DROP || (mode == GRAB && p < 0.62f)
+            if (showHand) {
+                val symbol = if (mode == GRAB) "✊︎" else "✋︎"
+                val iconSize = minSide * when (mode) {
+                    GRAB -> 0.31f * (1f - 0.25f * p)
+                    DROP -> 0.31f
+                    else -> 0.30f
+                }
+                iconPaint.textSize = iconSize
+                iconPaint.alpha = (255f * fade).toInt().coerceIn(0, 255)
+                canvas.drawText(symbol, cx, cy + iconSize * 0.34f, iconPaint)
+            } else {
+                // Replace the square file glyph with a white, concentric-wave symbol.
+                // The three expanding rings visually match the full-screen wave animation.
+                val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    style = Paint.Style.STROKE
+                    strokeWidth = 6f * density
+                    alpha = (250f * fade).toInt().coerceIn(0, 250)
+                    setShadowLayer(22f * density, 0f, 0f, Color.WHITE)
+                }
+                val baseRadius = minSide * (0.075f + 0.035f * p)
+                canvas.drawCircle(cx, cy, baseRadius, wavePaint)
+                wavePaint.alpha = (205f * fade).toInt().coerceIn(0, 205)
+                canvas.drawCircle(cx, cy, baseRadius * 1.65f, wavePaint)
+                wavePaint.alpha = (155f * fade).toInt().coerceIn(0, 155)
+                canvas.drawCircle(cx, cy, baseRadius * 2.30f, wavePaint)
+                val centerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    alpha = (255f * fade).toInt().coerceIn(0, 255)
+                    setShadowLayer(18f * density, 0f, 0f, Color.WHITE)
+                }
+                canvas.drawCircle(cx, cy, 5f * density, centerPaint)
             }
-            val iconSize = minSide * when (mode) {
-                GRAB -> 0.31f * (1f - 0.25f * p)
-                DROP -> 0.24f + 0.07f * p
-                else -> 0.30f
-            }
-            iconPaint.textSize = iconSize
-            iconPaint.alpha = (255f * fade).toInt().coerceIn(0, 255)
-            canvas.drawText(symbol, cx, cy + iconSize * 0.34f, iconPaint)
 
             val title = when (mode) {
                 PALM -> "OPEN PALM DETECTED"
