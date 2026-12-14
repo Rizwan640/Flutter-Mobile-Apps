@@ -1,114 +1,210 @@
 package com.rizwan.airbridge
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Typeface
 import android.graphics.Color
-import android.graphics.PixelFormat
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import android.graphics.Typeface
 import android.os.Build
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import kotlin.math.max
+import kotlin.math.min
 
-/** Touch-through animation layer for the AirBridge handoff gesture. */
+/**
+ * Full-display, touch-through handoff animation. This window is explicitly removed
+ * before GLOBAL_ACTION_TAKE_SCREENSHOT so it can never be part of a captured image.
+ */
 object AirBridgeAnimationOverlay {
     const val PALM = 0
     const val GRAB = 1
     const val MOVE = 2
     const val DROP = 3
-    @Volatile private var currentView: HandoffView? = null
 
-    fun show(context: Context, mode: Int, normalizedX: Float, normalizedY: Float) {
-        if (Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.canDrawOverlays(context)) return
+    @Volatile private var currentView: HandoffView? = null
+    @Volatile private var currentAnimator: ValueAnimator? = null
+
+    fun show(context: Context, mode: Int, normalizedX: Float = 0.5f, normalizedY: Float = 0.5f) {
+        if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(context)) return
         val app = context.applicationContext
         val wm = app.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
-        val view = HandoffView(app, mode, normalizedX.coerceIn(0.08f, 0.92f), normalizedY.coerceIn(0.08f, 0.92f))
-        val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE
+        val view = HandoffView(app, mode)
+        val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                   else WindowManager.LayoutParams.TYPE_PHONE
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR,
+            android.graphics.PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.START }
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             try {
-                currentView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+                hideOnMain(wm)
                 currentView = view
                 wm.addView(view, params)
-                view.animateOnce {
+                val animator = view.animateOnce {
                     try { wm.removeView(view) } catch (_: Exception) {}
-                    if (currentView === view) currentView = null
+                    if (currentView === view) {
+                        currentView = null
+                        currentAnimator = null
+                    }
                 }
-            } catch (_: Exception) { currentView = null }
+                currentAnimator = animator
+            } catch (_: Exception) {
+                currentView = null
+                currentAnimator = null
+            }
         }
     }
 
-    private class HandoffView(context: Context, private val mode: Int, private val handX: Float, private val handY: Float) : View(context) {
-        private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 4f; color = Color.WHITE }
-        private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.WHITE; alpha = 35 }
-        private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE; textAlign = Paint.Align.CENTER
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD); textSize = 58f
-            setShadowLayer(18f, 0f, 0f, Color.WHITE)
+    fun hide(context: Context) {
+        val app = context.applicationContext
+        val wm = app.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        val action = { hideOnMain(wm) }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) action()
+        else android.os.Handler(android.os.Looper.getMainLooper()).post(action)
+    }
+
+    private fun hideOnMain(wm: WindowManager) {
+        currentAnimator?.cancel()
+        currentAnimator = null
+        currentView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        currentView = null
+    }
+
+    private class HandoffView(context: Context, private val mode: Int) : View(context) {
+        private val dimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(174, 0, 0, 0) }
+        private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 5f * resources.displayMetrics.density
+            color = Color.WHITE
+            setShadowLayer(18f * resources.displayMetrics.density, 0f, 0f, Color.WHITE)
         }
-        private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE; textAlign = Paint.Align.CENTER; textSize = 17f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); setShadowLayer(8f, 0f, 1f, Color.BLACK)
+        private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            setShadowLayer(24f * resources.displayMetrics.density, 0f, 0f, Color.WHITE)
+        }
+        private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setShadowLayer(12f * resources.displayMetrics.density, 0f, 2f, Color.BLACK)
+        }
+        private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            alpha = 235
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
         }
         private var progress = 0f
+        private var animator: ValueAnimator? = null
 
-        fun animateOnce(onEnd: () -> Unit) {
-            ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = if (mode == PALM) 650L else 1050L
+        fun animateOnce(onEnd: () -> Unit): ValueAnimator {
+            val duration = when (mode) { PALM -> 900L; GRAB -> 1250L; MOVE -> 1500L; else -> 1250L }
+            return ValueAnimator.ofFloat(0f, 1f).apply {
+                this.duration = duration
                 interpolator = DecelerateInterpolator()
                 addUpdateListener { progress = it.animatedValue as Float; invalidate() }
-                addListener(object : android.animation.AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: android.animation.Animator) { onEnd() }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) { onEnd() }
                 })
+                animator = this
                 start()
             }
         }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val x = width * handX
-            val y = height * handY
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val cx = w / 2f
+            val cy = h / 2f
             val density = resources.displayMetrics.density
-            val base = 58f * density
+            val minSide = min(w, h)
+            val maxSide = max(w, h)
             val p = progress
-            val size = when (mode) {
-                GRAB -> base * (1f - 0.76f * p)
-                DROP -> base * (0.24f + 0.76f * p)
-                else -> base * (0.9f + 0.1f * kotlin.math.sin(p * Math.PI).toFloat())
-            }
-            val alpha = (220f * (1f - p * 0.62f)).toInt().coerceIn(0, 220)
-            ring.alpha = alpha
-            glow.alpha = (34f * (1f - p * 0.45f)).toInt()
-            canvas.drawCircle(x, y, base * (1.1f + p * 1.8f), ring)
-            canvas.drawCircle(x, y, size * 1.55f, glow)
+            val fade = if (p > 0.82f) (1f - p) / 0.18f else 1f
+
+            // Dark translucent scrim makes the animation legible over any app or wallpaper.
+            dimPaint.alpha = (158f * fade).toInt().coerceIn(0, 158)
+            canvas.drawRect(0f, 0f, w, h, dimPaint)
+
+            // Large radial glow and concentric waves span most of the display.
+            val glowRadius = minSide * (0.25f + 0.12f * p)
+            haloPaint.shader = RadialGradient(
+                cx, cy, glowRadius,
+                intArrayOf(Color.argb(105, 255, 255, 255), Color.argb(35, 255, 255, 255), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, glowRadius, haloPaint)
+            haloPaint.shader = null
+
+            ringPaint.alpha = (240f * fade).toInt().coerceIn(0, 240)
+            val waveRadius = minSide * (0.12f + 0.58f * p)
+            canvas.drawCircle(cx, cy, waveRadius, ringPaint)
+            canvas.drawCircle(cx, cy, waveRadius * 0.72f, ringPaint.apply { alpha = (190f * fade).toInt().coerceIn(0, 190) })
+            canvas.drawCircle(cx, cy, waveRadius * 0.42f, ringPaint.apply { alpha = (145f * fade).toInt().coerceIn(0, 145) })
+
             val symbol = when (mode) {
                 PALM -> "✋"
-                GRAB -> if (p < 0.55f) "✊" else "▣"
+                GRAB -> if (p < 0.62f) "✊" else "▣"
                 MOVE -> "▣"
                 else -> "✋"
             }
-            val scale = when (mode) { GRAB -> 1f - p * 0.72f; DROP -> 0.28f + p * 0.72f; else -> 1f }
-            canvas.save()
-            canvas.scale(scale, scale, x, y)
-            iconPaint.alpha = alpha
-            canvas.drawText(symbol, x, y + base * 0.32f, iconPaint)
-            canvas.restore()
-            labelPaint.alpha = alpha
-            val label = when (mode) {
-                PALM -> "OPEN PALM"
-                GRAB -> if (p < 0.7f) "GRABBING" else "FILE CAPTURED"
-                MOVE -> "AIRBRIDGE TRANSFER"
-                else -> "DROP · RECEIVED"
+            val iconSize = minSide * when (mode) {
+                GRAB -> 0.31f * (1f - 0.25f * p)
+                DROP -> 0.24f + 0.07f * p
+                else -> 0.30f
             }
-            canvas.drawText(label, x, y + base * 2.25f, labelPaint)
+            iconPaint.textSize = iconSize
+            iconPaint.alpha = (255f * fade).toInt().coerceIn(0, 255)
+            canvas.drawText(symbol, cx, cy + iconSize * 0.34f, iconPaint)
+
+            val title = when (mode) {
+                PALM -> "OPEN PALM DETECTED"
+                GRAB -> if (p < 0.62f) "GRABBING MEDIA" else "MEDIA CAPTURED"
+                MOVE -> "AIRBRIDGE TRANSFERRING"
+                else -> "MEDIA RECEIVED"
+            }
+            titlePaint.textSize = 24f * density
+            titlePaint.alpha = (255f * fade).toInt().coerceIn(0, 255)
+            canvas.drawText(title, cx, cy + minSide * 0.29f, titlePaint)
+
+            val subtitle = when (mode) {
+                PALM -> "Preparing nearby device connection"
+                GRAB -> "Your screen capture is being prepared"
+                MOVE -> "Sending original media to receiver"
+                else -> "The file is ready on this device"
+            }
+            subPaint.textSize = 15f * density
+            subPaint.alpha = (230f * fade).toInt().coerceIn(0, 230)
+            canvas.drawText(subtitle, cx, cy + minSide * 0.29f + 32f * density, subPaint)
+
+            // Subtle edge sweep communicates that the animation covers the whole screen.
+            val sweepY = h * p
+            val sweepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                alpha = (50f * fade).toInt().coerceIn(0, 50)
+                strokeWidth = 2f * density
+            }
+            canvas.drawLine(0f, sweepY, w, sweepY, sweepPaint)
         }
     }
 }

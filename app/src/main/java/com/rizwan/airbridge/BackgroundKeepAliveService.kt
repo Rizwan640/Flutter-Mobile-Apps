@@ -304,12 +304,13 @@ class BackgroundKeepAliveService : LifecycleService() {
         ) {
             fistGestureLatched = true
             lastScreenshotRequestAt = now
+            // Keep every animation layer hidden until Android has finished taking the screenshot.
+            pendingScreenshotSinceSeconds = System.currentTimeMillis() / 1000L
             if (AirBridgeAccessibilityService.requestSystemScreenshot()) {
-                AirBridgeAnimationOverlay.show(this, AirBridgeAnimationOverlay.GRAB, centerX, centerY)
-                pendingScreenshotSinceSeconds = System.currentTimeMillis() / 1000L
-                updateNotification("Fist confirmed · Capturing screenshot")
+                updateNotification("Fist confirmed · Capturing clean screenshot")
                 Handler(Looper.getMainLooper()).postDelayed({ findNewScreenshot(0) }, 700L)
             } else {
+                pendingScreenshotSinceSeconds = 0L
                 updateNotification("Fist confirmed · Enable AirBridge Accessibility")
             }
         }
@@ -485,6 +486,8 @@ class BackgroundKeepAliveService : LifecycleService() {
                         copy.outputStream().use { output -> input.copyTo(output) }
                         AirBridgeTransferManager.setLatestScreenshot(copy, mimeType)
                         pendingScreenshotSinceSeconds = 0L
+                        // Start the grab animation only after the clean screenshot file exists.
+                        AirBridgeAnimationOverlay.show(this, AirBridgeAnimationOverlay.GRAB, 0.5f, 0.5f)
                         updateNotification("Screenshot captured · Reading visible video title")
                         analyzeScreenshotForVideo(copy)
                         return
