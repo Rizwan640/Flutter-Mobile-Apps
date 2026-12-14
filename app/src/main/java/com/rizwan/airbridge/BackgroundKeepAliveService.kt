@@ -68,11 +68,17 @@ class BackgroundKeepAliveService : LifecycleService() {
         createNotificationChannel()
         startAsCameraForegroundService()
         AirBridgeTransferManager.onReceiveComplete = { receivedUri ->
-            Handler(Looper.getMainLooper()).post { announceScreenshotReceived(receivedUri) }
+            Handler(Looper.getMainLooper()).post {
+                AirBridgeAnimationOverlay.show(this, AirBridgeAnimationOverlay.DROP, 0.5f, 0.52f)
+                announceScreenshotReceived(receivedUri)
+            }
         }
         AirBridgeTransferManager.onTransferStatus = { message ->
             Handler(Looper.getMainLooper()).post {
                 updateNotification(message)
+                if (message.contains("Sending media", ignoreCase = true)) {
+                    AirBridgeAnimationOverlay.show(this, AirBridgeAnimationOverlay.MOVE, 0.5f, 0.5f)
+                }
                 showTransferStatusNotification(message)
             }
         }
@@ -299,6 +305,7 @@ class BackgroundKeepAliveService : LifecycleService() {
             fistGestureLatched = true
             lastScreenshotRequestAt = now
             if (AirBridgeAccessibilityService.requestSystemScreenshot()) {
+                AirBridgeAnimationOverlay.show(this, AirBridgeAnimationOverlay.GRAB, centerX, centerY)
                 pendingScreenshotSinceSeconds = System.currentTimeMillis() / 1000L
                 updateNotification("Fist confirmed · Capturing screenshot")
                 Handler(Looper.getMainLooper()).postDelayed({ findNewScreenshot(0) }, 700L)
@@ -313,6 +320,7 @@ class BackgroundKeepAliveService : LifecycleService() {
         ) {
             openPalmGestureLatched = true
             lastTransferRequestAt = now
+            AirBridgeAnimationOverlay.show(this, AirBridgeAnimationOverlay.PALM, centerX, centerY)
             updateNotification("Open palm confirmed · Request sent; you can lower your hand")
             AirBridgeTransferManager.requestLatestFromPeer()
         }

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.Settings
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,37 +28,30 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
-    private val cameraPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) requestPhotoPermissionAndStartService()
-        }
-
-    private val photoPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-            requestVideoPermissionAndStartService()
-        }
-
-    private val videoPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-            startAirBridgeService()
-        }
+    private val cameraPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) requestPhotoPermissionAndStartService()
+    }
+    private val photoPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        requestVideoPermissionAndStartService()
+    }
+    private val videoPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        startAirBridgeService()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-        ) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             requestPhotoPermissionAndStartService()
-        } else {
-            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-        }
+        } else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
 
         setContent {
             MaterialTheme {
                 ScreenshotGestureSetup(
-                    onOpenAccessibilitySettings = {
-                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    onOpenAccessibilitySettings = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                    onEnableAnimation = {
+                        if (!Settings.canDrawOverlays(this)) {
+                            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                        }
                     }
                 )
             }
@@ -65,73 +59,45 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestPhotoPermissionAndStartService() {
-        val permission = if (android.os.Build.VERSION.SDK_INT >= 33) {
-            Manifest.permission.READ_MEDIA_IMAGES
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
-        }
+        val permission = if (android.os.Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES
+                         else Manifest.permission.READ_EXTERNAL_STORAGE
         if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
-            startAirBridgeService()
-        } else {
-            photoPermissionLauncher.launch(permission)
-        }
+            requestVideoPermissionAndStartService()
+        } else photoPermissionLauncher.launch(permission)
     }
 
     private fun requestVideoPermissionAndStartService() {
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             val permission = Manifest.permission.READ_MEDIA_VIDEO
-            if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
-                startAirBridgeService()
-            } else {
-                videoPermissionLauncher.launch(permission)
-            }
-        } else {
-            startAirBridgeService()
-        }
+            if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) startAirBridgeService()
+            else videoPermissionLauncher.launch(permission)
+        } else startAirBridgeService()
     }
 
     private fun startAirBridgeService() {
-        ContextCompat.startForegroundService(
-            this,
-            Intent(this, BackgroundKeepAliveService::class.java)
-                .putExtra(BackgroundKeepAliveService.EXTRA_ANNOUNCE_START, true)
-        )
+        ContextCompat.startForegroundService(this, Intent(this, BackgroundKeepAliveService::class.java)
+            .putExtra(BackgroundKeepAliveService.EXTRA_ANNOUNCE_START, true))
     }
 }
 
 @Composable
-private fun ScreenshotGestureSetup(onOpenAccessibilitySettings: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .padding(24.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text(
-                text = "AirBridge",
-                style = MaterialTheme.typography.headlineLarge,
-                color = Color.White
-            )
+private fun ScreenshotGestureSetup(onOpenAccessibilitySettings: () -> Unit, onEnableAnimation: () -> Unit) {
+    Box(Modifier.fillMaxSize().background(Color.Black).padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Text("AirBridge", style = MaterialTheme.typography.headlineLarge, color = Color.White)
             Spacer(Modifier.height(16.dp))
             Text(
-                text = "Open any video so its title or URL is visible, then close your fist to capture the screen. AirBridge reads the screenshot and searches this phone for a matching MP4. Show an open palm on the receiving AirBridge device to receive the matched video or screenshot.",
-                color = Color.LightGray,
-                style = MaterialTheme.typography.bodyLarge
+                "Close your fist to grab a screenshot or matched video. Show an open palm on the receiving device to drop and receive it. Enable the animation overlay for Huawei-style hand and file effects.",
+                color = Color.LightGray, style = MaterialTheme.typography.bodyLarge
             )
             Spacer(Modifier.height(20.dp))
-            Button(onClick = onOpenAccessibilitySettings) {
-                Text("Enable Screenshot Gesture")
-            }
+            Button(onClick = onOpenAccessibilitySettings) { Text("Enable Screenshot Gesture") }
+            Spacer(Modifier.height(12.dp))
+            Button(onClick = onEnableAnimation) { Text("Enable AirBridge Animation") }
             Spacer(Modifier.height(12.dp))
             Text(
-                text = "Enable AirBridge Screenshot Gesture. Camera, photo and video permissions are required.",
-                color = Color.Gray,
-                style = MaterialTheme.typography.bodySmall
+                "Camera, photo and video permissions are required. Animation permission lets AirBridge display effects above other apps.",
+                color = Color.Gray, style = MaterialTheme.typography.bodySmall
             )
         }
     }
