@@ -19,6 +19,7 @@ import android.graphics.Matrix
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
+import android.util.Size
 import android.speech.tts.TextToSpeech
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -48,6 +49,7 @@ class BackgroundKeepAliveService : LifecycleService() {
     private var cameraProvider: ProcessCameraProvider? = null
     private var handLandmarker: HandLandmarker? = null
     private var cameraExecutor: ExecutorService? = null
+    private var lastAnalyzedFrameAt = 0L
     private var lastHandCount = -1
     private var fistGestureLatched = false
     private var lastScreenshotRequestAt = 0L
@@ -150,6 +152,7 @@ class BackgroundKeepAliveService : LifecycleService() {
                 cameraProvider = provider
 
                 val analysis = ImageAnalysis.Builder()
+                    .setTargetResolution(Size(640, 480))
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
@@ -173,6 +176,13 @@ class BackgroundKeepAliveService : LifecycleService() {
     }
 
     private fun analyzeFrame(imageProxy: ImageProxy) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastAnalyzedFrameAt < FRAME_INTERVAL_MS) {
+            imageProxy.close()
+            return
+        }
+        lastAnalyzedFrameAt = now
+
         val landmarker = handLandmarker
         if (landmarker == null) {
             imageProxy.close()
@@ -752,6 +762,7 @@ class BackgroundKeepAliveService : LifecycleService() {
         private const val TRANSFER_CHANNEL_ID = "airbridge_transfer_status"
         private const val NOTIFICATION_ID = 4101
         private const val HAND_LANDMARKER_MODEL = "hand_landmarker.task"
+        private const val FRAME_INTERVAL_MS = 100L // Maximum 10 hand-inference frames per second.
         private const val SCREENSHOT_COOLDOWN_MS = 1800L
         private const val TRANSFER_COOLDOWN_MS = 2500L
         private const val GESTURE_FIST = 1
